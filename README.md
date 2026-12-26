@@ -81,12 +81,12 @@ change over time; ours are reproduced by `npm run check:size`.
 | Subpath     | WASM (raw) | WASM (brotli) | Budget | Status |
 | ----------- | ---------: | ------------: | -----: | ------ |
 | `/avif`     |   978.0 kB |      270.8 kB | 650 kB | ok     |
-| `/png`      |   246.7 kB |       99.0 kB | 140 kB | ok     |
+| `/png`      |   246.7 kB |       99.1 kB | 140 kB | ok     |
 | `/jpeg`     |    46.8 kB |       18.4 kB |  95 kB | ok     |
-| `/resize`   |    69.9 kB |       25.4 kB | 110 kB | ok     |
+| `/resize`   |    69.8 kB |       25.6 kB | 110 kB | ok     |
 | `/quantize` |    74.5 kB |       24.9 kB |  65 kB | ok     |
 | `/ops`      |   250.7 kB |       98.1 kB | 170 kB | ok     |
-| `/svg`      |   761.8 kB |      247.9 kB | 460 kB | ok     |
+| `/svg`      |   762.2 kB |      248.0 kB | 460 kB | ok     |
 | `/webgpu`   | — (pure TS + WGSL strings) | 7.8 kB | 10 kB | ok     |
 
 Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after

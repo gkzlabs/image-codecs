@@ -20,19 +20,19 @@ every codec; brotli budgets unchanged).
   - 1080p half-size Lanczos3 **27.0 → 16.2 ms** (−40%, now faster than the sRGB path at 22.6 ms)
   - peak WASM memory **59.3 → 11.9 MB** (−80%)
   - output verified bit-identical to v0.6.0 (SHA-256 of 16 cases: Lanczos3/Mitchell/Bilinear,
-    down/up/mixed scales, opaque + alpha input). Artifact 69.9 kB raw / 25.4 kB brotli.
+    down/up/mixed scales, opaque + alpha input). Artifact 69.8 kB raw / 25.6 kB brotli (CI runner).
 - **PNG RGBA borrow (`/png`)** — `convert(ColorMode::Rgba)` returns `Cow::Borrowed(rgba)`
   instead of `rgba.to_vec()`:
   - peak WASM memory @1080p: level 1 **33.9 → 25.6 MB** (−8.3 MB), level 2 (zopfli)
     **154.0 → 145.7 MB**
   - output hashes unchanged (levels 0/1/2, alpha, opaque, indexed); level 1 time 146.1 →
-    144.5 ms (unchanged within noise). Artifact 99.0 kB brotli (unchanged).
+    144.5 ms (unchanged within noise). Artifact 99.1 kB brotli (CI runner; was 99.0).
 - **`svg` joins `wasm-opt -O3`** — sweep of `svg` / `jpeg` / `resize` at `-Oz` / `-O2` / `-O3`
   (1080p medians, brotli in brackets): svg 98.7 → 90.4 ms [242.5 → 242.1 kB]; jpeg 4:4:4
   47.8 → 49.7 ms [17.9 → 17.8 kB]; resize sRGB 21.9 → 21.6 ms [24.9 → 24.8 kB] (±1% noise).
   Only `svg` wins → `WASM_OPT_LEVEL = { avif: '-O3', ops: '-O3', svg: '-O3' }`; `jpeg` and
   `resize` stay `-Oz`. `BENCHMARKS.md` svg row: 84.2 → 81.9 ms (bench run), artifact
-  248.3 → 247.9 kB brotli on the CI runner.
+  248.3 → 248.0 kB brotli on the CI runner.
 - **AVIF opaque `encode_rgb` — verified already automatic in `ravif`, no wrapper change kept** —
   `ravif` 0.13 `Encoder::encode_rgba` first runs its dirty-alpha scan and then, when every
   pixel has `a == 255`, calls `encode_rgb_internal_from_8bit` itself (no alpha plane, no
