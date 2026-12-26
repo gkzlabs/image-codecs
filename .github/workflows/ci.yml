@@ -63,10 +63,10 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
       - name: Build WASM (wasm-pack + wasm-opt -Oz)
         run: npm run build:wasm
-      - name: Size budget (brotli per codec)
-        run: npm run check:size
       - name: Build TypeScript + copy WASM assets
         run: npm run build
+      - name: Size budget (brotli per codec + /webgpu TS bundle)
+        run: npm run check:size
       - name: Typecheck
         run: npm run typecheck && npm run typecheck:test
       - name: Node tests (Vitest, fs.readFile BufferSource)
