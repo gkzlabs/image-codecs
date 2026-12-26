@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/gkzlabs/image-codecs/security/advisories/new
+    about: Report security issues privately — please do not open a public issue.
+  - name: Documentation
+    url: https://github.com/gkzlabs/image-codecs#readme
+    about: API, options, worker descriptors, CSP notes and measured WASM sizes.

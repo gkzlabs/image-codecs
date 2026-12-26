@@ -1,0 +1,46 @@
+name: Feature request
+description: Suggest a codec, option, runtime target or pipeline feature.
+labels: ['enhancement']
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - New codec / format
+        - Existing codec option or quality
+        - Resize / transform
+        - Worker pool / descriptor API
+        - Runtime support (Node, Deno, Bun, Workers, bundlers)
+        - Docs / DX
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that the library makes hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: API shape you would like (import path, function signature, options), and the crate you think fits.
+      render: ts
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      placeholder: e.g. Squoosh codecs, sharp, Canvas2D, WebCodecs
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints this project keeps
+      options:
+        - label: Runtime dependencies stay at zero (WASM is bundled, no runtime deps).
+          required: true
+        - label: Allowed licenses only — MIT / Apache-2.0 / BSD / Zlib / IJG (no GPL, e.g. no imagequant).
+          required: true
+        - label: Must stay tree-shakeable per subpath with a brotli size budget in scripts/check-size.mjs.
+          required: true

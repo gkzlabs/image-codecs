@@ -4,8 +4,10 @@ on:
   push:
     tags: ['v*']
 
+# npm provenance (`npm publish --provenance`) needs `id-token: write` (OIDC);
+# creating the GitHub release needs `contents: write`.
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -14,14 +16,14 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           registry-url: https://registry.npmjs.org
       - name: Install wasm-pack + binaryen
@@ -49,6 +51,6 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true

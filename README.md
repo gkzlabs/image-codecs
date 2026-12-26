@@ -1,5 +1,11 @@
 # @gkzlabs/image-codecs
 
+[![npm version](https://img.shields.io/npm/v/@gkzlabs/image-codecs.svg)](https://www.npmjs.com/package/@gkzlabs/image-codecs)
+[![CI](https://github.com/gkzlabs/image-codecs/actions/workflows/ci.yml/badge.svg)](https://github.com/gkzlabs/image-codecs/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
+[![wasm: SIMD128](https://img.shields.io/badge/wasm-simd128-blue.svg)](#size-budget-brotli-q11-per-wasm)
+
 Pure Rust → WebAssembly SIMD128 image codecs and a high-quality resizer.
 
 - **AVIF**, **PNG**, **JPEG** encoders + **Lanczos3 / Mitchell / Bilinear** resizer
@@ -13,12 +19,12 @@ Pure Rust → WebAssembly SIMD128 image codecs and a high-quality resizer.
 
 | Subpath      | WASM (raw) | WASM (brotli) | Budget  | Status |
 | ------------ | ---------: | ------------: | ------: | ------ |
-| `/avif`      |   957.0 kB |      267.6 kB | 650 kB  | ok     |
-| `/png`       |   150.7 kB |       66.0 kB | 140 kB  | ok     |
-| `/jpeg`      |    46.7 kB |       18.2 kB |  95 kB  | ok     |
-| `/resize`    |    68.5 kB |       25.0 kB | 110 kB  | ok     |
+| `/avif`      |   957.0 kB |      267.1 kB | 650 kB  | ok     |
+| `/png`       |   151.0 kB |       66.0 kB | 140 kB  | ok     |
+| `/jpeg`      |    46.8 kB |       18.3 kB |  95 kB  | ok     |
+| `/resize`    |    68.7 kB |       25.1 kB | 110 kB  | ok     |
 
-Measured by `npm run check:size` after `wasm-opt -Oz` (binaryen 134, Rust 1.101, `opt-level="z"` + LTO + `panic="abort"`).
+Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after `wasm-opt -Oz` (binaryen 134, Rust stable, `opt-level="z"` + LTO + `panic="abort"`); local builds land within ~1 kB of these numbers.
 
 ## Install
 

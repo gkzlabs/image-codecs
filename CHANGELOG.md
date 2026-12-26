@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.1.0 — Phase 1 (core encoders + HQ resize)
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-26
+
+Phase 1 — core encoders + high-quality resize.
 
 ### Added
 
@@ -14,19 +23,23 @@
 - Universal WASM loader (`string | URL | Response | BufferSource | WebAssembly.Module`), per-glue caching, dynamic import only on first encode.
 - Standalone functions (`encodeAvif`, `encodePng`, `encodeJpeg`, `resizeRgba`), encoder factories, worker codec descriptors (`avifCodec`, `pngCodec`, `jpegCodec`, `lanczos3Codec`), lazy `createCodecs()` registry, typed `CodecError`.
 - Tests: 25 Rust unit tests, 35 Node/Vitest tests (BufferSource loading, magic bytes, lossless PNG round-trip, error codes, descriptor contract), 6 Playwright browser tests run in Chromium, Firefox and WebKit (CSP `'wasm-unsafe-eval'` only, Web Worker with shared `WebAssembly.Module`).
-- Gates: `wasm-opt -Oz` post-pass with `WebAssembly.validate` check, brotli size budgets (`avif ≤ 650 kB`, `png ≤ 140 kB`, `jpeg ≤ 95 kB`, `resize ≤ 110 kB`), `publint`, `attw --profile esm-only`.
+- Gates: `wasm-opt -Oz` post-pass with a `WebAssembly.validate` check, brotli size budgets (`avif ≤ 650 kB`, `png ≤ 140 kB`, `jpeg ≤ 95 kB`, `resize ≤ 110 kB`), `publint`, `attw --profile esm-only`.
 - CI (`ci.yml`) and release (`release.yml`, npm provenance) workflows.
 
-### Measured sizes (brotli q11)
+### Measured sizes (brotli q11, GitHub Actions ubuntu runner)
 
-| codec | wasm | brotli | budget |
-| ----- | ---: | -----: | -----: |
-| avif | 957.0 kB | 267.6 kB | 650 kB |
-| png | 150.7 kB | 66.0 kB | 140 kB |
-| jpeg | 46.7 kB | 18.2 kB | 95 kB |
-| resize | 68.5 kB | 25.0 kB | 110 kB |
+| codec  | wasm     | brotli  | budget  |
+| ------ | -------: | ------: | ------: |
+| avif   | 957.0 kB | 267.1 kB | 650 kB |
+| png    | 151.0 kB |  66.0 kB | 140 kB |
+| jpeg   |  46.8 kB |  18.3 kB |  95 kB |
+| resize |  68.7 kB |  25.1 kB | 110 kB |
 
-### Notes / deviations from the original plan
+### Notes
 
 - `oxipng` was replaced by an in-tree pure Rust PNG pipeline: `oxipng` → `libdeflater` → `libdeflate-sys` compiles C with `cc`, which cannot target `wasm32-unknown-unknown` without a wasm C toolchain. Lossless palette reduction is deferred to Phase 2 (`exoquant`).
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
+- `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
+
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.1.0

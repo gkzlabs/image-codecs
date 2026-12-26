@@ -1,0 +1,66 @@
+name: Bug report
+description: Something is wrong — wrong output, crash, error code, WASM load failure.
+labels: ['bug', 'triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Do **not** report security vulnerabilities here — see
+        [SECURITY.md](https://github.com/gkzlabs/image-codecs/blob/main/SECURITY.md).
+  - type: dropdown
+    id: codec
+    attributes:
+      label: Codec / subpath
+      options:
+        - '@gkzlabs/image-codecs/avif'
+        - '@gkzlabs/image-codecs/png'
+        - '@gkzlabs/image-codecs/jpeg'
+        - '@gkzlabs/image-codecs/resize'
+        - '@gkzlabs/image-codecs (barrel / createCodecs)'
+        - Worker descriptor (avifCodec / jpegCodec / ...)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Package version
+      placeholder: '0.1.0'
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime / environment
+      description: Node version, browser + version, bundler, Deno/Bun/Workers
+      placeholder: 'Node 22.22.3 on macOS 27, or Chrome 145 / Vite 7'
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Expected vs actual. Include the `CodecError.code` if one was thrown.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Code snippet, plus image dimensions / options (attach a small sample if the failure depends on pixels).
+      render: ts
+    validations:
+      required: true
+  - type: input
+    id: wasm-size
+    attributes:
+      label: Any size-budget or build observation?
+      placeholder: optional
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-flight checks
+      options:
+        - label: I searched existing issues and the README first.
+          required: true
+        - label: This is not a security report (those go to SECURITY.md).
+          required: true
