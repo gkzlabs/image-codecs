@@ -41,6 +41,21 @@ export function toUint8Array(data: RgbaData): Uint8Array {
   throw new CodecError('INVALID_OPTION', 'expected a Uint8Array or Uint8ClampedArray');
 }
 
+/** Reject non-integer / negative / out-of-range dimensions in JS before they reach WASM. */
+function assertDimension(value: number, name: string): void {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > 0xffff_ffff
+  ) {
+    throw new CodecError(
+      'INVALID_DIMENSIONS',
+      `${name} must be a non-negative integer <= 4294967295, got ${String(value)}`,
+    );
+  }
+}
+
 /** Accept either `{ rgba, width, height }` or a browser `ImageData` (`{ data, width, height }`). */
 export function normalizeRgba(input: RgbaImageInput): {
   rgba: Uint8Array;
@@ -55,6 +70,8 @@ export function normalizeRgba(input: RgbaImageInput): {
   if (!ArrayBuffer.isView(source)) {
     throw new CodecError('INVALID_OPTION', 'image.rgba must be a Uint8Array or Uint8ClampedArray');
   }
+  assertDimension(input.width, 'width');
+  assertDimension(input.height, 'height');
   return { rgba: toUint8Array(source), width: input.width, height: input.height };
 }
 
@@ -103,7 +120,7 @@ const GLUE_CACHE = new Map<string, Promise<WasmGlue>>();
  * The instantiated glue is cached per `glueUrl`; the first source that loads
  * wins. `WebAssembly.Module` inputs are instantiated directly (no recompile).
  */
-export async function loadWasmModule(
+export function loadWasmModule(
   glueUrl: string | URL,
   source: WasmSource,
   loadOptions?: WasmLoadOptionsExtra,

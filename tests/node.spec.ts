@@ -26,7 +26,7 @@ import {
   resizeRgba,
 } from '../src/index.js';
 import type { RgbaImageInput } from '../src/index.js';
-import { __resetWasmCache } from '../src/utils.js';
+import { __resetWasmCache, loadWasmModule, toUint8Array } from '../src/utils.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const wasmBytes = (name: string): Uint8Array =>
@@ -517,5 +517,130 @@ describe('createCodecs() lazy registry', () => {
     const resized = await codecs.resize.resize(img, { width: 8, height: 8 });
     expect(resized.width).toBe(8);
     expect(codecs.loaded()).toEqual(['png', 'rgba']);
+  });
+});
+
+describe('Loader: in-flight dedupe and zero-copy views', () => {
+  it('returns the same promise for concurrent loads of one glue URL', async () => {
+    const freshGlue = new URL(`../src/wasm/png/png.js?dedupe=${Date.now()}`, import.meta.url).href;
+    const a = loadWasmModule(freshGlue, wasmBytes('png'));
+    const b = loadWasmModule(freshGlue, wasmBytes('png'));
+    expect(b).toBe(a);
+    const [ga, gb] = await Promise.all([a, b]);
+    expect(ga).toBe(gb);
+    // resolved modules stay cached: a later call does not instantiate again
+    const c = loadWasmModule(freshGlue, wasmBytes('png'));
+    expect(await c).toBe(ga);
+  });
+
+  it('a failed init is evicted so a retry can succeed', async () => {
+    const freshGlue = new URL(`../src/wasm/png/png.js?retry=${Date.now()}`, import.meta.url).href;
+    await expect(loadWasmModule(freshGlue, '/nope/missing.wasm')).rejects.toMatchObject({
+      code: 'WASM_LOAD_FAILED',
+    });
+    // second attempt with a valid source takes a fresh path (new promise object)
+    const second = loadWasmModule(freshGlue, wasmBytes('png'));
+    await expect(second).resolves.toBeTypeOf('object');
+  });
+
+  it('toUint8Array is a zero-copy view for Uint8ClampedArray and Uint8Array', () => {
+    const clamped = new Uint8ClampedArray(8).fill(5);
+    const view = toUint8Array(clamped);
+    expect(view.buffer).toBe(clamped.buffer);
+    expect(view.byteOffset).toBe(clamped.byteOffset);
+    expect(view.byteLength).toBe(clamped.byteLength);
+    view[0] = 200;
+    expect(clamped[0]).toBe(200);
+
+    const plain = new Uint8Array([1, 2, 3]);
+    expect(toUint8Array(plain)).toBe(plain);
+
+    // subarray windows keep the exact byte range
+    const sliced = clamped.subarray(2, 6);
+    const subView = toUint8Array(sliced);
+    expect(subView.byteOffset).toBe(sliced.byteOffset);
+    expect(subView.length).toBe(4);
+  });
+});
+
+describe('Security guardrails', () => {
+  it('rejects NaN, negative, fractional, infinite and non-number dimensions', async () => {
+    const bad: Array<[unknown, unknown]> = [
+      [Number.NaN, 4],
+      [4, Number.NaN],
+      [-1, 4],
+      [4, -4],
+      [4.5, 4],
+      [Number.POSITIVE_INFINITY, 4],
+      ['4', 4],
+      [undefined, 4],
+    ];
+    for (const [w, h] of bad) {
+      const img = { rgba: new Uint8Array(16), width: w as number, height: h as number };
+      for (const call of [
+        () => encodePng(img, { level: 0 }),
+        () => encodeJpeg(img),
+        () => encodeAvif(img),
+        () => resizeRgba(img, { width: 4, height: 4 }),
+      ]) {
+        await expect(call()).rejects.toMatchObject({ name: 'CodecError', code: 'INVALID_DIMENSIONS' });
+      }
+    }
+  });
+
+  it('rejects zero dimensions (source and resize destination) with INVALID_DIMENSIONS', async () => {
+    const zero = { rgba: new Uint8Array(0), width: 0, height: 0 };
+    await expect(encodePng(zero, { level: 0 })).rejects.toMatchObject({ code: 'INVALID_DIMENSIONS' });
+    await expect(encodeJpeg(zero)).rejects.toMatchObject({ code: 'INVALID_DIMENSIONS' });
+    await expect(encodeAvif(zero)).rejects.toMatchObject({ code: 'INVALID_DIMENSIONS' });
+    await expect(resizeRgba(zero, { width: 4, height: 4 })).rejects.toMatchObject({
+      code: 'INVALID_DIMENSIONS',
+    });
+    await expect(resizeRgba(photo(4, 4), { width: 0, height: 4 })).rejects.toMatchObject({
+      code: 'INVALID_DIMENSIONS',
+    });
+  });
+
+  it('rejects width*height overflow (u32::MAX) without allocating', async () => {
+    const huge = { rgba: new Uint8Array(16), width: 0xffff_ffff, height: 0xffff_ffff };
+    for (const call of [
+      () => encodePng(huge, { level: 0 }),
+      () => encodeJpeg(huge),
+      () => encodeAvif(huge),
+      () => resizeRgba(huge, { width: 2, height: 2 }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ name: 'CodecError', code: 'TOO_MANY_PIXELS' });
+    }
+    // resize destination overflow
+    await expect(
+      resizeRgba(photo(4, 4), { width: 0xffff_ffff, height: 0xffff_ffff }),
+    ).rejects.toMatchObject({ code: 'TOO_MANY_PIXELS' });
+  });
+
+  it('enforces maxPixels on every codec', async () => {
+    const img = photo(32, 32); // 1024 pixels
+    for (const call of [
+      () => encodePng(img, { level: 0, maxPixels: 1000 }),
+      () => encodeJpeg(img, { maxPixels: 1000 }),
+      () => encodeAvif(img, { maxPixels: 1000, speed: 10 }),
+      () => resizeRgba(img, { width: 16, height: 16, maxPixels: 1000 }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ name: 'CodecError', code: 'TOO_MANY_PIXELS' });
+    }
+  });
+
+  it('rejects wrong buffer length on every codec', async () => {
+    const short = { rgba: new Uint8Array(1023), width: 32, height: 32 };
+    for (const call of [
+      () => encodePng(short, { level: 0 }),
+      () => encodeJpeg(short),
+      () => encodeAvif(short),
+      () => resizeRgba(short, { width: 16, height: 16 }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({
+        name: 'CodecError',
+        code: 'BUFFER_LENGTH_MISMATCH',
+      });
+    }
   });
 });

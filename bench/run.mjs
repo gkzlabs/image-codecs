@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+// Benchmark encode/resize speed (median ms) and output size on synthetic
+// "photo-like" RGBA images, then write BENCHMARKS.md.
+//
+// Usage: npm run build && npm run bench
+//
+// Numbers are machine dependent — BENCHMARKS.md records the machine that
+// produced them. Every codec is warmed up once so the reported timings exclude
+// WASM instantiation (the loader's first-call cost is reported separately).
+
+import { cpus, platform, release, arch } from 'node:os';
+import { writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const lib = await import(join(root, 'dist', 'index.js'));
+
+/** Deterministic photo-like image: smooth gradients + texture + a flat region + alpha edge. */
+function makeImage(width, height) {
+  const rgba = new Uint8Array(width * height * 4);
+  let seed = 0x12345678;
+  const rand = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 0xffffffff;
+  };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      const nx = x / width;
+      const ny = y / height;
+      if (nx > 0.55 && nx < 0.8 && ny > 0.2 && ny < 0.45) {
+        // flat UI-like card
+        const v = 32 + Math.floor(nx * 40);
+        rgba[o] = v;
+        rgba[o + 1] = v + 8;
+        rgba[o + 2] = v + 24;
+        rgba[o + 3] = 255;
+        continue;
+      }
+      const base = Math.sin(nx * 9.4) * 0.5 + Math.cos(ny * 7.1) * 0.5;
+      const grain = (rand() - 0.5) * 0.18;
+      const edge = Math.min(1, Math.min(nx, 1 - nx, ny, 1 - ny) * 12);
+      rgba[o] = clamp((base * 0.35 + 0.55 + grain + nx * 0.3) * 255);
+      rgba[o + 1] = clamp((base * 0.25 + 0.45 + grain + ny * 0.35) * 255);
+      rgba[o + 2] = clamp((0.35 + base * 0.4 + grain) * 255);
+      rgba[o + 3] = Math.round(255 * edge);
+    }
+  }
+  return { rgba, width, height };
+}
+
+function clamp(v) {
+  return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+}
+
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+/** Run `fn` `runs` times after `warmup` calls; return median ms + output size of last run. */
+async function measure(fn, warmup = 1, runs = 5) {
+  let out;
+  for (let i = 0; i < warmup; i++) out = await fn();
+  const times = [];
+  for (let i = 0; i < runs; i++) {
+    const start = performance.now();
+    out = await fn();
+    times.push(performance.now() - start);
+  }
+  const size = out?.byteLength ?? out?.rgba?.byteLength ?? 0;
+  return { ms: median(times), size };
+}
+
+const images = {
+  '1280x720': makeImage(1280, 720),
+  '1920x1080': makeImage(1920, 1080),
+};
+
+// --- cold start: first call includes glue import + wasm instantiation --------
+const coldImage = makeImage(64, 64);
+const results = [];
+
+for (const [label, image] of Object.entries(images)) {
+  const cases = [
+    {
+      op: 'avif q50 s6',
+      fn: () => lib.encodeAvif(image, { quality: 50, speed: 6 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'avif q50 s8',
+      fn: () => lib.encodeAvif(image, { quality: 50, speed: 8 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'avif q50 s10',
+      fn: () => lib.encodeAvif(image, { quality: 50, speed: 10 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'png level 1 (miniz)',
+      fn: () => lib.encodePng(image, { level: 1 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'png level 2 (zopfli 3)',
+      fn: () => lib.encodePng(image, { level: 2 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'jpeg q75 prog 4:4:4',
+      fn: () => lib.encodeJpeg(image, { quality: 75, progressive: true, chromaSubsampling: '4:4:4' }),
+      warmup: 2,
+      runs: 5,
+    },
+    {
+      op: 'jpeg q75 prog 4:2:0',
+      fn: () => lib.encodeJpeg(image, { quality: 75, progressive: true, chromaSubsampling: '4:2:0' }),
+      warmup: 2,
+      runs: 5,
+    },
+    {
+      op: 'resize lanczos3 (half)',
+      fn: () => lib.resizeRgba(image, { width: image.width / 2, height: image.height / 2, filter: 'lanczos3' }),
+      warmup: 2,
+      runs: 5,
+    },
+    {
+      op: 'resize lanczos3 (half, linear light)',
+      fn: () =>
+        lib.resizeRgba(image, {
+          width: image.width / 2,
+          height: image.height / 2,
+          filter: 'lanczos3',
+          linearLight: true,
+        }),
+      warmup: 1,
+      runs: 3,
+    },
+  ];
+
+  console.log(`\n${label}`);
+  for (const c of cases) {
+    const { ms, size } = await measure(c.fn, c.warmup, c.runs);
+    results.push({ label, op: c.op, ms, size });
+    const sizeLabel = c.op.startsWith('resize') ? `${(size / 1024).toFixed(0)} kB rgba` : `${(size / 1024).toFixed(1)} kB`;
+    console.log(`  ${c.op.padEnd(38)} ${ms.toFixed(1).padStart(8)} ms  ${sizeLabel}`);
+  }
+}
+
+// cold start (fresh process only — this one measures the already-warm default loader)
+const cold = await measure(() => lib.encodeJpeg(coldImage, { quality: 75 }), 0, 1);
+
+// --- write BENCHMARKS.md ----------------------------------------------------
+const today = new Date().toISOString().slice(0, 10);
+const cpu = cpus()[0]?.model?.trim() ?? 'unknown CPU';
+const lines = [];
+lines.push('# Benchmarks');
+lines.push('');
+lines.push(`Measured ${today} with \`npm run bench\` on Node ${process.version} (${platform()} ${release()} ${arch()}).`);
+lines.push('');
+lines.push(`- CPU: ${cpu} (${cpus().length} logical cores)`);
+lines.push(`- Image: synthetic photo-like RGBA (gradients + texture + flat card + alpha edge), deterministic seed`);
+lines.push('- Reported value: median wall time of encode/resize only (WASM already instantiated, one warm-up run)');
+lines.push('- Re-run locally to compare your machine: `npm run build && npm run bench`');
+lines.push('');
+lines.push('| Image | Operation | Median | Output |');
+lines.push('| ----- | --------- | -----: | -----: |');
+for (const r of results) {
+  const sizeLabel = r.op.startsWith('resize')
+    ? `${(r.size / 1024 / 1024).toFixed(2)} MB rgba`
+    : `${(r.size / 1024).toFixed(1)} kB`;
+  lines.push(`| ${r.label} | ${r.op} | ${r.ms.toFixed(1)} ms | ${sizeLabel} |`);
+}
+lines.push('');
+lines.push('## Notes');
+lines.push('');
+lines.push('- `avif` speed 1 is much slower and smaller than speed 6/8; use speed 8–10 for interactive previews.');
+lines.push('- `png` default is level 1 (miniz_oxide level 10): fast, within a few percent of zopfli. Levels 2..6 use zopfli (3/5/8/12/15 iterations) — level 2 is ~25x slower than level 1 at 1080p for ~6% smaller output.');
+lines.push('- `jpeg` progressive + optimized Huffman tables costs a little more CPU than baseline for a smaller file.');
+lines.push('- `resize` linear light runs a f32 convolution in Rust (not the SIMD u8 path), so it is slower than the default sRGB resize.');
+lines.push('- First call per codec in a process also pays WASM instantiation and is not included in these numbers.');
+lines.push('');
+lines.push(`Reference: \`measure()\` with 1–2 warm-up runs; \`${cold.ms.toFixed(1)} ms\` for a 64x64 JPEG on an already-warm loader.`);
+lines.push('');
+lines.push('## Environment');
+lines.push('');
+lines.push('```');
+lines.push(`node     ${process.version}`);
+lines.push(`platform ${platform()} ${release()} ${arch()}`);
+lines.push(`cpu      ${cpu} (${cpus().length} cores)`);
+lines.push('```');
+lines.push('');
+
+writeFileSync(join(root, 'BENCHMARKS.md'), lines.join('\n'));
+console.log(`\nwrote BENCHMARKS.md (${results.length} rows)`);

@@ -43,21 +43,33 @@ sure the original message arrived.
   The workspace crates contain no `unsafe` blocks.
 - **No dynamic code generation** — no Emscripten, no `new Function`, no `eval`. The browser test
   suite runs under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'` with no
-  `'unsafe-eval'`, which would fail if any glue needed it.
-- **Allocation guard** — every WASM module exports `check_dimensions(width, height, maxPixels)`
-  (default 50 000 000 pixels) and the JS wrapper calls it *before* the RGBA buffer is copied into
-  WASM memory. Rust re-validates with 64-bit math inside each encoder, so `width * height`
-  overflow, a short buffer or a decompression-bomb-style dimension pair is rejected before any
-  allocation.
-- **Linear-light resize** allocates roughly 16 bytes per source pixel for its f32 scratch buffers
-  in addition to the input/output image; keep `maxPixels` tuned for that path.
-- **No network access, no filesystem access from WASM** — the modules have no WASI imports.
-- **WASM source is trusted input** — like any WebAssembly library, only load `.wasm`/glue from
-  your own bundle or a CDN you trust. The `wasm` / `glueUrl` options accept arbitrary URLs and
+  `'unsafe-eval'`, which would fail if any glue needed it. That CSP test runs in Chromium, Firefox
+  and WebKit on every push.
+- **Input validation before allocation** — every WASM module exports
+  `check_dimensions(width, height, maxPixels)` (default 50 000 000 pixels) and the JS wrapper calls
+  it *before* the RGBA buffer is copied into WASM memory. Dimensions are validated twice:
+  1. JS: width/height must be non-negative integers ≤ 2³²−1 (`INVALID_DIMENSIONS`), so NaN,
+     negative, fractional or non-number values never reach the boundary.
+  2. Rust: `validate_rgba` re-checks with `u64` math — `width * height` overflow (`u32::MAX` ×
+     `u32::MAX`), zero dimensions, `width * height > maxPixels` (`TOO_MANY_PIXELS`) and
+     `rgba.len() != width * height * 4` (`BUFFER_LENGTH_MISMATCH`) are rejected before any buffer
+     is allocated inside the codec.
+  These paths are covered by unit tests in every crate (`common`, `avif`, `png`, `jpeg`,
+  `resize`) plus the Node suite (`tests/node.spec.ts` → "Security guardrails").
+- **Linear-light resize memory** allocates roughly 16 bytes per source pixel for its f32 scratch
+  buffers in addition to the input/output image (`src` f32 + horizontal temp + output). Keep
+  `maxPixels` tuned for that path on memory-constrained runtimes.
+- **No network access, no filesystem access from WASM** — the modules have no WASI imports; file
+  reads happen only in the JS loader (Node `fs.readFile` for `file:` URLs).
+- **WASM source is trusted input** — like any WebAssembly library, only load `.wasm`/glue from your
+  own bundle or a CDN you trust. The `wasm` / `glueUrl` options accept arbitrary URLs and
   `WebAssembly.Module`s by design; never pass user-controlled values there.
-- **Dependencies** — runtime dependencies: none. Build-time crates are limited to permissive
-  licenses (MIT / Apache-2.0 / BSD-2 / BSD-3 / Zlib / IJG); GPL crates such as `imagequant` are
-  excluded. `npm audit` and Dependabot cover the dev toolchain.
+- **Supply chain** — 0 runtime npm dependencies; dev toolchain is covered by `npm audit --omit=dev
+  --audit-level=high` in CI. Rust crates pass `cargo deny check` (`deny.toml`): RustSec advisories,
+  license allowlist (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, IJG, Unicode-3.0 — GPL/AGPL/LGPL
+  rejected, `imagequant` banned by name), no wildcard dependencies, crates.io sources only.
+  `Cargo.lock` and `package-lock.json` are committed, and npm publishes are built and signed by
+  GitHub Actions (`npm publish --provenance`, OIDC — no long-lived npm token on developer machines).
 
 ## Security Best Practices for Consumers
 

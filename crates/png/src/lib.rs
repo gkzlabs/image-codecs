@@ -358,5 +358,8 @@ mod tests {
         assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
         let err = encode_png_native(&[], 0, 4, 0, DEFAULT_MAX_PIXELS).unwrap_err();
         assert!(err.starts_with("INVALID_DIMENSIONS"), "{err}");
+        // u32::MAX * u32::MAX must not wrap around to a small pixel count
+        let err = encode_png_native(&[], u32::MAX, u32::MAX, 0, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
     }
 }

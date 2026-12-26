@@ -113,6 +113,10 @@ mod tests {
         assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
         let err = encode_avif_native(&[], 0, 10, 60, 9, DEFAULT_MAX_PIXELS).unwrap_err();
         assert!(err.starts_with("INVALID_DIMENSIONS"), "{err}");
+        // u32::MAX * u32::MAX must not wrap around to a small pixel count
+        let err =
+            encode_avif_native(&[], u32::MAX, u32::MAX, 60, 9, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
     }
 
     #[test]

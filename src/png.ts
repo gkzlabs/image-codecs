@@ -28,7 +28,9 @@ export const PNG_MIME_TYPE = 'image/png';
 
 /** Defaults applied when an option is omitted. */
 export const PNG_DEFAULTS = {
-  level: 2,
+  // Level 1 = miniz_oxide level 10: fast (hundreds of ms for 1080p) and within
+  // ~6% of zopfli. Levels 2..6 opt into zopfli (seconds to ~12 s for 1080p).
+  level: 1,
   maxPixels: DEFAULT_MAX_PIXELS,
 } as const satisfies Required<PngEncodeOptions>;
 

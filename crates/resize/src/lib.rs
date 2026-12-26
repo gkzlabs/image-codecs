@@ -225,5 +225,30 @@ mod tests {
         let err = resize_rgba_native(&rgba, 8, 8, 10_000, 10_000, 0, false, DEFAULT_MAX_PIXELS)
             .unwrap_err();
         assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+        // u32::MAX * u32::MAX must not wrap around to a small pixel count
+        let err = resize_rgba_native(
+            &rgba,
+            u32::MAX,
+            u32::MAX,
+            4,
+            4,
+            0,
+            false,
+            DEFAULT_MAX_PIXELS,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+        let err = resize_rgba_native(
+            &rgba,
+            8,
+            8,
+            u32::MAX,
+            u32::MAX,
+            0,
+            false,
+            DEFAULT_MAX_PIXELS,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
     }
 }

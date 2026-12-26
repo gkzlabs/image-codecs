@@ -12,8 +12,8 @@ description = "High-quality RGBA resizer (fast_image_resize SIMD) for @gkzlabs/i
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-image-codecs-common.workspace = true
-wasm-bindgen.workspace = true
+image-codecs-common = { path = "../common", version = "0.1.0" }
+wasm-bindgen = "0.2.131"
 # `only_u8x4` keeps the artifact at ~25 kB brotli instead of ~266 kB: without it
 # fast_image_resize monomorphises the full SIMD pipeline for U8/U16/I32/F32 x1..x4.
 # The linear-light pipeline therefore lives in `src/linear.rs` (our own f32 code).

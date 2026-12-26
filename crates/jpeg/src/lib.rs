@@ -124,6 +124,20 @@ mod tests {
         let err = encode_jpeg_native(&[], 10_000, 10_000, 80, false, false, DEFAULT_MAX_PIXELS)
             .unwrap_err();
         assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+        let err = encode_jpeg_native(&[], 0, 10, 80, false, false, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("INVALID_DIMENSIONS"), "{err}");
+        // u32::MAX * u32::MAX must not wrap around to a small pixel count
+        let err = encode_jpeg_native(
+            &[],
+            u32::MAX,
+            u32::MAX,
+            80,
+            false,
+            false,
+            DEFAULT_MAX_PIXELS,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
     }
 
     #[test]

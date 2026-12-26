@@ -92,7 +92,11 @@ function filterId(filter: ResizeFilter | undefined): number {
   return id;
 }
 
-/** Fill in a missing width/height from the source aspect ratio. */
+/**
+ * Resolve destination dimensions. Either both are given, or one is derived from
+ * the source aspect ratio. Non-positive / non-integer values are rejected before
+ * anything reaches WASM.
+ */
 function resolveTargetSize(
   srcWidth: number,
   srcHeight: number,
@@ -102,6 +106,18 @@ function resolveTargetSize(
   const hasH = options.height !== undefined;
   if (!hasW && !hasH) {
     throw new CodecError('INVALID_OPTION', 'resize requires width and/or height');
+  }
+  for (const [name, value] of [
+    ['width', options.width],
+    ['height', options.height],
+  ] as const) {
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 0xffff_ffff) {
+      throw new CodecError(
+        'INVALID_DIMENSIONS',
+        `${name} must be a positive integer <= 4294967295, got ${String(value)}`,
+      );
+    }
   }
   if (hasW && hasH) return { width: options.width as number, height: options.height as number };
   if (!srcWidth || !srcHeight) {

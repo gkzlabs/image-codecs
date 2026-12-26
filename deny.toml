@@ -1,0 +1,58 @@
+# cargo-deny configuration — supply-chain gate for @gkzlabs/image-codecs
+# Checked in CI (`cargo deny check`) and locally: `cargo deny check`.
+# Policy: permissive licenses only (MIT / Apache-2.0 / BSD / ISC / Zlib + the
+# IJG notice that ships with jpeg-encoder) and no copyleft (GPL/AGPL/LGPL).
+
+[graph]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "wasm32-unknown-unknown",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# confidence 0.9 = SPDX match is trusted; unknown/custom licenses are denied.
+confidence-threshold = 0.9
+# The allowlist is a policy list (ISC is allowed even when no crate uses it today).
+unused-allowed-license = "allow"
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  # Independent JPEG Group notice — permissive, attached to jpeg-encoder
+  # ("(MIT OR Apache-2.0) AND IJG").
+  "IJG",
+  # Unicode license (unicode-ident and friends are MIT/Apache-2.0/Unicode-3.0).
+  "Unicode-3.0",
+]
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+# Copyleft is never acceptable in an MIT-licensed package. `imagequant`
+# (GPLv3) is the concrete crate we deliberately avoid for palette quantization;
+# the `[licenses]` allowlist rejects any other GPL/AGPL/LGPL dependency.
+deny = [
+  { name = "imagequant", reason = "GPLv3 — replaced by the MIT-licensed exoquant" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

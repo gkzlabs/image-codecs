@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   rust:
-    name: Rust (fmt + tests)
+    name: Rust (fmt + tests + deny)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +30,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo test --workspace --release
+      # Supply chain: advisories (RustSec), license allowlist (no GPL/AGPL),
+      # bans (no wildcards / imagequant), registry sources. Config: deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
 
   build:
     name: WASM build + Node + package gates
@@ -52,6 +57,10 @@ jobs:
           wasm-pack --version
           wasm-opt --version
       - run: npm ci
+      # The package has zero runtime dependencies; this guards the published
+      # manifest (`dependencies` must stay empty) against accidental additions.
+      - name: npm audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=high
       - name: Build WASM (wasm-pack + wasm-opt -Oz)
         run: npm run build:wasm
       - name: Size budget (brotli per codec)
