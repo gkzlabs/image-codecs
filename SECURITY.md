@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.4.x   | :white_check_mark: (current) |
-| 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
+| 0.5.x   | :white_check_mark: (current) |
+| 0.4.x / 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
 | 0.1.x   | :white_check_mark: critical fixes only |
 
 Pre-1.0: only the latest minor receives security fixes.
@@ -46,6 +46,17 @@ sure the original message arrived.
   `v128_store` of 16-byte pixel/scanline chunks in `/png` row filters, `/ops` blur/sharpen and `/resize` linear-light resampling),
   each inside a bounds-checked loop (`i + 16 <= len` / `x + radius < width`) with a SAFETY comment;
   native builds use the scalar fallbacks and compile no `unsafe` at all.
+- **Optional WebGPU accelerator (`/webgpu`)** — pure TypeScript + WGSL source strings, no WASM
+  in the module and no `eval`/`new Function`; it compiles shaders with
+  `GPUDevice.createShaderModule` under the same CSP (`script-src 'self' 'wasm-unsafe-eval'`).
+  Every compute shader bounds-checks its pixel index and clamps neighbour taps; JS validates step
+  options and falls back to WASM for anything it does not recognise. Run buffers are sized only
+  after checking `device.limits.maxStorageBufferBindingSize` / `maxBufferSize` and the workgroup
+  count (`exceeds-limits` falls back), all per-run GPU buffers are destroyed in `finally`,
+  `GPUDevice.lost` flips `available` to false and resolves via WASM, and `dispose()` only calls
+  `device.destroy()` for a device the accelerator created itself (a shared `device` is never
+  destroyed). Software adapters (`isFallbackAdapter` / SwiftShader / llvmpipe) are rejected by
+  default; a run is only submitted after its step plan fits the device limits.
 - **No dynamic code generation** — no Emscripten, no `new Function`, no `eval`. The browser test
   suite runs under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'` with no
   `'unsafe-eval'`, which would fail if any glue needed it. That CSP test runs in Chromium, Firefox

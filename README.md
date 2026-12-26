@@ -49,6 +49,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 - **Pixel ops in Rust** — `crop`, `trim` (auto-trim transparent/uniform border), `rotate` 90/180/270, `flip`, `composite` (source-over, gravity + opacity), `blur` (separable Gaussian on premultiplied alpha), `sharpen` (unsharp mask), `grayscale` (Rec. 709), and `convertIccToSrgb` (moxcms) — all deterministic, all behind `maxPixels`. `blur`/`sharpen` run the separable pass as wasm32 SIMD128 `f32x4` tap loops over one f32 plane; `blur` at σ ≥ 8 switches to three sliding-window box passes (O(1) in radius, ≈1.6/255 MAE vs the Gaussian at the threshold).
 - **SVG rasterizer** — `rasterizeSvg()` (resvg 0.51 + usvg + tiny-skia, pure Rust): `fitTo: 'contain' | 'stretch' | 'cover' | 'original'`, optional `background`, `maxPixels` guard; paths, shapes, gradients, patterns, clips, masks and filters (text and embedded raster images are not compiled in).
 - **`maxPixels` guard in Rust** (default 50 000 000) — checked before pixel data is copied into WASM memory.
+- **Optional WebGPU accelerator** — `@gkzlabs/image-codecs/webgpu` runs `resize` (linear-light), `blur`, `sharpen`, `grayscale`, `rotate`, `flip`, `crop`, `composite` as GPU-resident compute passes inside `/pipeline` (plain TS + WGSL strings, 0 WASM, ≤10 kB brotli) and **auto-falls back to Rust WASM** when WebGPU is missing, a software adapter is all that exists, the image is too small, or the device is lost. WASM output stays bit-exact deterministic; the GPU path is opt-in and visually identical (≤ 1 LSB per channel).
 - **Provenance-published** — CI builds the WASM, runs every gate, and `npm publish --provenance` runs on GitHub Actions.
 
 ## How it compares
@@ -61,6 +62,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 | Lossy PNG (8-bit palette) | ✗ | ✗ (`@jsquash/png` is lossless only) | ✅ exoquant K-Means + LUT remap + indexed PNG (1/2/4/8-bit, `PLTE`/`tRNS`, alpha-aware) |
 | Resize | browser-dependent `drawImage` | ✅ prebuilt WASM | ✅ Lanczos3 / Mitchell / Bilinear + linear light, SIMD128 |
 | Chained transforms (resize → quantize → encode) | manual canvas passes | manual jsquash calls | ✅ `fromRgba().pipe().encode()` on one RGBA buffer |
+| Optional WebGPU accelerator | ✗ (canvas filters, per-browser) | ✗ | ✅ `/webgpu` (opt-in, WGSL compute, auto-fallback to WASM) |
 | Ops (crop / trim / rotate / composite / blur / sharpen / grayscale / ICC) | canvas `drawImage` + CSS filters (different per browser) | ✗ | ✅ pure Rust, deterministic, `maxPixels`-guarded |
 | SVG → raster | browser `<img src="…svg">` / `drawImage` (rasterizes at element size, no control) | ✗ | ✅ resvg 0.51 (pure Rust), `fitTo` modes + background, `maxPixels` guard |
 | Same output on every browser | ✗ (OS/browser encoders differ) | ✅ | ✅ |
@@ -85,11 +87,13 @@ change over time; ours are reproduced by `npm run check:size`.
 | `/quantize` |    73.7 kB |       24.7 kB |  65 kB | ok     |
 | `/ops`      |   271.0 kB |      106.3 kB | 170 kB | ok     |
 | `/svg`      |   753.8 kB |      248.3 kB | 460 kB | ok     |
+| `/webgpu`   | — (pure TS + WGSL strings) | 7.8 kB | 10 kB | ok     |
 
 Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after
 `wasm-opt -Oz` (Rust stable, `opt-level="z"` + LTO + `panic="abort"`); a CI step fails on overrun.
 Budgets live in `scripts/check-size.mjs`. `/pipeline` ships **no WASM** at all (pure TypeScript,
-~10 kB unminified).
+~10 kB unminified); `/webgpu` likewise ships no WASM and is brotli-budgeted at 10 kB (TS +
+WGSL strings).
 
 ## Install
 
@@ -201,6 +205,52 @@ keep one premultiplied f32 plane (16 bytes/pixel) plus two row buffers and write
 RGBA8 output (blur at σ ≥ 8 uses two f32 planes, 32 bytes/pixel, for the sliding-window box
 passes); `composite` copies the base (4 bytes/pixel). `opsCodec('blur', { sigma: 4 })` returns a `WorkerCodecDescriptor` for any
 operation (`crop`, `trim`, `rotate`, `flip`, `composite`, `blur`, `sharpen`, `grayscale`, `icc`).
+
+### WebGPU accelerator — `/webgpu` (opt-in)
+
+```ts
+import { probeWebGpu, createWebGpuAccelerator } from '@gkzlabs/image-codecs/webgpu';
+import { fromRgba } from '@gkzlabs/image-codecs/pipeline';
+
+const probe = await probeWebGpu();                 // default rejects software / SwiftShader adapters
+if (probe.supported) {
+  const gpu = await createWebGpuAccelerator({
+    onFallback: (reason, op) => console.warn('webgpu → wasm', reason, op),
+  });
+  const avif = await fromRgba(imageData, { accelerator: gpu })
+    .resize({ width: 1920, height: 1080, linearLight: true })  // GPU resize = linear-light resampler
+    .blur({ sigma: 4 })
+    .sharpen({ sigma: 1, amount: 1 })
+    .composite(watermark, { gravity: 'bottom-right', opacity: 0.8 })
+    .encode('avif', { quality: 75 });
+  gpu.dispose();
+}
+```
+
+* **Zero-impact**: no WASM, no runtime dependencies, no `eval`/`new Function` (WGSL is plain
+  string source) — `/pipeline` does not import `/webgpu` at all; you pass the accelerator object.
+* **Probe first**: `probeWebGpu()` checks for `navigator.gpu`, requests an adapter **without**
+  creating a device and rejects `isFallbackAdapter` / software adapters (`swiftshader`,
+  `llvmpipe`, …) by default — they are slower than our SIMD128 WASM. Pass
+  `rejectFallbackAdapter: false` to allow them.
+* **GPU-resident runs**: consecutive GPU-capable steps (`resize`, `blur`, `sharpen`, `grayscale`,
+  `rotate`, `flip`, `crop`, `composite`) share one upload, one command encoder and one readback;
+  `quantize`, `trim`, `convertIcc`, custom steps and encoders are WASM-only and split runs.
+  All per-run GPU buffers are destroyed after the readback; compiled pipelines are cached per
+  device in a `WeakMap`.
+* **Auto-fallback** (never throws in `fallback: 'auto'`): `'unsupported'` (no WebGPU / no
+  adapter), `'software-adapter'`, `'below-threshold'` (default: a single op needs ≥ 2 000 000
+  pixels, a chained run ≥ 500 000 — override with `minPixelsSingleOp` / `minPixelsChained`),
+  `'exceeds-limits'` (buffers above `device.limits`), `'device-lost'` (observed on `device.lost`),
+  `'unsupported-op'`. With `fallback: 'strict'` the accelerator throws
+  `CodecError('WEBGPU_UNAVAILABLE')` instead.
+* **Determinism**: Rust WASM = bit-exact deterministic everywhere. The WebGPU path is opt-in and
+  **visually identical (≤ 1 LSB per channel)** — GPU floating-point rounding differs from the
+  Rust SIMD128 order. `resize` on the GPU implements the **linear-light** resampler
+  (`linearLight: true`, ≤ 1 LSB vs `/resize`); the default sRGB resize uses
+  `fast_image_resize`'s fixed-point kernels and stays on WASM (`unsupported-op`).
+* **Dispose**: `accelerator.dispose()` releases its device (a `device` you passed in is never
+  destroyed). See [docs/RFC-webgpu.md](docs/RFC-webgpu.md) for shader/limits details.
 
 ### SVG → RGBA — `/svg`
 
@@ -735,8 +785,9 @@ npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
 npm run test:rust       # cargo test --workspace  (71 workspace tests + 13 vendored exoquant tests/doctests)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (86 tests)
+npm test                # Vitest, Node (90 tests, incl. WebGPU probe/fallback mocks)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
+npm run test:webgpu     # builds, then WebGPU accelerator spec (3 tests per browser; Chromium gets --enable-unsafe-webgpu)
 npm run check:size      # brotli budgets
 npm run check:package   # publint + attw (ESM-only profile)
 npm run check:deny      # cargo deny check (advisories, licenses, bans, sources)
@@ -756,6 +807,7 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | 2 | v0.2.0 | Lossy PNG 8-bit palette (`/quantize`, `exoquant`), indexed PNG (`encodePngIndexed` + `encodePng({ colors })`), `pipeline` subpath (`fromRgba().pipe().encode()`), worker descriptors `quantizeCodec()` / `pngCodec({ indexed: true })` — **done** |
 | 3 | v0.3.0 | Pixel ops (`/ops`: crop, trim, rotate, flip, composite, blur, sharpen, grayscale, ICC → sRGB via `moxcms`), SVG rasterizer (`/svg`, resvg 0.51), pipeline `fromSvg()` + ops steps, worker descriptors `opsCodec()` / `svgCodec()` — **done** |
 | 3.1 | v0.4.0 | Performance + resource pass: binned-histogram / LUT quantizer, SIMD128 blur/sharpen on one f32 plane, SIMD128 PNG filters + `sirocco` deflate — **done** |
+| 3.2 | v0.5.0 | Optional WebGPU accelerator (`/webgpu`: `probeWebGpu`, `createWebGpuAccelerator`, WGSL compute shaders, GPU-resident pipeline runs, auto-fallback to WASM) — **done** |
 | 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
 
 ## License

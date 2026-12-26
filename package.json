@@ -1,6 +1,6 @@
 {
   "name": "@gkzlabs/image-codecs",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG), resizer, palette quantization, pixel ops (crop/composite/filters/ICC), SVG rasterizer and a lazy pipeline. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
   "author": "GKzLabs",
   "license": "MIT",
@@ -82,6 +82,10 @@
       "types": "./dist/svg.d.ts",
       "default": "./dist/svg.js"
     },
+    "./webgpu": {
+      "types": "./dist/webgpu.d.ts",
+      "default": "./dist/webgpu.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -107,6 +111,7 @@
     "test": "vitest run",
     "test:rust": "cargo test --workspace",
     "test:browser": "npm run build && vitest run --config vitest.browser.config.ts",
+    "test:webgpu": "npm run build && vitest run --config vitest.webgpu.config.ts",
     "check:size": "node scripts/check-size.mjs",
     "check:package": "publint && attw --pack . --profile esm-only",
     "check:deny": "cargo deny check",

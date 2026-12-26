@@ -50,6 +50,25 @@ import type { JpegCallOptions } from './jpeg.js';
 import type { AvifCallOptions } from './avif.js';
 import type { QuantizeCallOptions } from './quantize.js';
 import type { SvgCallOptions } from './svg.js';
+import type { WebGpuAccelerator } from './webgpu.js';
+
+/** Source-level options for `fromRgba` / `fromSvg`. */
+export interface PipelineOptions {
+  /** Optional WebGPU accelerator (`createWebGpuAccelerator()`); falls back to WASM on its own. */
+  accelerator?: WebGpuAccelerator | null;
+}
+
+/** Ops that have a WebGPU shader; contiguous runs of them execute GPU-resident. */
+const GPU_OPS: ReadonlySet<string> = new Set([
+  'resize',
+  'crop',
+  'rotate',
+  'flip',
+  'composite',
+  'blur',
+  'sharpen',
+  'grayscale',
+]);
 
 /** What flows between steps: RGBA pixels or a palette + indices. */
 export type PipelineImage = Uint8RgbaImage | QuantizedImage;
@@ -359,7 +378,10 @@ async function runOpsStep(
 class ImagePipeline implements Pipeline {
   private readonly ops: PipelineStep[] = [];
 
-  constructor(private readonly source: ImagePipelineSource) {}
+  constructor(
+    private readonly source: ImagePipelineSource,
+    private readonly accelerator: WebGpuAccelerator | null = null,
+  ) {}
 
   get steps(): readonly PipelineStep[] {
     return this.ops;
@@ -476,6 +498,24 @@ class ImagePipeline implements Pipeline {
     throw new CodecError('INVALID_OPTION', 'pipe() expects a step ({ op, options }) or a function');
   }
 
+  private async runOneStep(step: PipelineStep, state: PipelineImage): Promise<PipelineImage> {
+    if (typeof step === 'function') {
+      return coerceStepResult(await step(state));
+    }
+    if (step.op === 'resize') {
+      const { resizeRgba } = await import('./resize.js');
+      const input = isQuantized(state) ? expandQuantized(state) : state;
+      return resizeRgba(input, step.options);
+    }
+    if (step.op === 'quantize') {
+      const { quantizeRgba } = await import('./quantize.js');
+      const input = isQuantized(state) ? expandQuantized(state) : state;
+      return quantizeRgba(input, step.options);
+    }
+    const input = isQuantized(state) ? expandQuantized(state) : state;
+    return runOpsStep(step.op, step.options as unknown as Record<string, unknown>, input);
+  }
+
   private async run(): Promise<PipelineImage> {
     let state: PipelineImage;
     if (isSvgSource(this.source)) {
@@ -484,21 +524,48 @@ class ImagePipeline implements Pipeline {
     } else {
       state = normalizeRgba(this.source);
     }
-    for (const step of this.ops) {
-      if (typeof step === 'function') {
-        state = coerceStepResult(await step(state));
-      } else if (step.op === 'resize') {
-        const { resizeRgba } = await import('./resize.js');
-        const input = isQuantized(state) ? expandQuantized(state) : state;
-        state = await resizeRgba(input, step.options);
-      } else if (step.op === 'quantize') {
-        const { quantizeRgba } = await import('./quantize.js');
-        const input = isQuantized(state) ? expandQuantized(state) : state;
-        state = await quantizeRgba(input, step.options);
-      } else {
-        const input = isQuantized(state) ? expandQuantized(state) : state;
-        state = await runOpsStep(step.op, step.options as unknown as Record<string, unknown>, input);
+    const accel = this.accelerator;
+    let i = 0;
+    while (i < this.ops.length) {
+      const step = this.ops[i];
+      if (
+        accel &&
+        accel.available &&
+        typeof accel.__runSteps === 'function' &&
+        typeof step !== 'function' &&
+        !isQuantized(state) &&
+        GPU_OPS.has(step.op)
+      ) {
+        // Collect a contiguous run of GPU-capable steps and try to run it
+        // GPU-resident (one upload, chained compute passes, one readback).
+        let j = i;
+        const run: PipelineStep[] = [];
+        while (j < this.ops.length) {
+          const s = this.ops[j];
+          if (typeof s === 'function' || !GPU_OPS.has(s.op)) break;
+          run.push(s);
+          j++;
+        }
+        let viaGpu: { image: Uint8RgbaImage; consumed: number } | null = null;
+        try {
+          viaGpu = await accel.__runSteps(state, run);
+        } catch {
+          viaGpu = null;
+        }
+        if (viaGpu && viaGpu.consumed > 0) {
+          state = viaGpu.image;
+          i += viaGpu.consumed;
+          continue;
+        }
+        // Fallback: run this whole run through the Rust WASM codecs, step by
+        // step (no retry of the GPU until a later run).
+        for (; i < j; i++) {
+          state = await this.runOneStep(this.ops[i], state);
+        }
+        continue;
       }
+      state = await this.runOneStep(step, state);
+      i++;
     }
     return state;
   }
@@ -565,17 +632,21 @@ class ImagePipeline implements Pipeline {
  * `ImageData`). Nothing is normalized and no WASM is loaded until a terminal
  * call (`encode` / `toRgba` / `toIndexed`) runs the steps.
  */
-export function fromRgba(image: RgbaImageInput): Pipeline {
-  return new ImagePipeline(image);
+export function fromRgba(image: RgbaImageInput, options: PipelineOptions = {}): Pipeline {
+  return new ImagePipeline(image, options.accelerator ?? null);
 }
 
 /**
  * Start a pipeline from SVG markup (`string` or UTF-8 bytes). The SVG is
  * parsed and rasterized by `/svg` only when a terminal call runs the steps.
  */
-export function fromSvg(svg: SvgInput, options: SvgRasterizeOptions & WasmLoadOptions = {}): Pipeline {
+export function fromSvg(
+  svg: SvgInput,
+  options: SvgRasterizeOptions & WasmLoadOptions & PipelineOptions = {},
+): Pipeline {
   if (typeof svg !== 'string' && !ArrayBuffer.isView(svg)) {
     throw new CodecError('INVALID_OPTION', 'fromSvg() expects SVG markup (string) or a Uint8Array');
   }
-  return new ImagePipeline({ svg, options });
+  const { accelerator, ...svgOptions } = options;
+  return new ImagePipeline({ svg, options: svgOptions }, accelerator ?? null);
 }

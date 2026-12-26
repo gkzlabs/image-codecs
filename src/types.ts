@@ -73,7 +73,9 @@ export type CodecErrorCode =
   | 'INVALID_OPTION'
   | 'ENCODE_FAILED'
   | 'DECODE_FAILED'
-  | 'WASM_LOAD_FAILED';
+  | 'WASM_LOAD_FAILED'
+  /** WebGPU was required (`fallback: 'strict'`) but is not available. */
+  | 'WEBGPU_UNAVAILABLE';
 
 /** Error thrown by every codec. `code` is stable and machine readable. */
 export class CodecError extends Error {

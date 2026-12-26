@@ -50,6 +50,7 @@ import {
 } from '../src/index.js';
 import type { IndexedPngImage, QuantizedImage, RgbaImageInput } from '../src/index.js';
 import { __resetWasmCache, loadWasmModule, toUint8Array } from '../src/utils.js';
+import { createWebGpuAccelerator, probeWebGpu } from '../src/webgpu.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const wasmBytes = (name: string): Uint8Array =>
@@ -1767,5 +1768,122 @@ describe('Pipeline — Phase 3 (SVG source + ops steps)', () => {
     await expect(
       fromRgba(base).composite(base).encode('png', {}),
     ).resolves.toBeInstanceOf(Uint8Array);
+  });
+});
+
+describe('webgpu: probe, fallback and strict mode (Node has no navigator.gpu)', () => {
+  it('probeWebGpu() reports no-navigator-gpu and the accelerator degrades cleanly', async () => {
+    const probe = await probeWebGpu();
+    expect(probe).toEqual({
+      supported: false,
+      isFallbackAdapter: false,
+      reason: 'no-navigator-gpu',
+      limits: null,
+    });
+    const seen: Array<[string, string | undefined]> = [];
+    const accel = await createWebGpuAccelerator({ onFallback: (reason, op) => seen.push([reason, op]) });
+    expect(accel.available).toBe(false);
+    expect(accel.limits).toBeNull();
+    expect(seen).toEqual([['unsupported', undefined]]);
+    accel.dispose(); // safe no-op
+    accel.dispose();
+  });
+
+  it('fallback: "strict" throws CodecError WEBGPU_UNAVAILABLE', async () => {
+    await expect(createWebGpuAccelerator({ fallback: 'strict' })).rejects.toMatchObject({
+      name: 'CodecError',
+      code: 'WEBGPU_UNAVAILABLE',
+    });
+  });
+
+  it('a pipeline with an unavailable accelerator is byte-identical to the WASM pipeline', async () => {
+    const base = photo(48, 32);
+    const accel = await createWebGpuAccelerator();
+    const run = (p: ReturnType<typeof fromRgba>) =>
+      p
+        .resize({ width: 24, height: 16 })
+        .blur({ sigma: 2 })
+        .sharpen({ sigma: 1, amount: 1 })
+        .grayscale()
+        .rotate({ degrees: 90 })
+        .toRgba();
+    const gpu = await run(fromRgba(base, { accelerator: accel }));
+    const wasm = await run(fromRgba(base));
+    expect(gpu.width).toBe(wasm.width);
+    expect(gpu.height).toBe(wasm.height);
+    expect(Array.from(gpu.rgba)).toEqual(Array.from(wasm.rgba));
+  });
+
+  it('mock: a software adapter is rejected by default and requestDevice() is never called', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    let deviceCalls = 0;
+    const adapter = {
+      isFallbackAdapter: true,
+      info: { vendor: 'mock', architecture: 'swiftshader', device: 'sw', description: '' },
+      limits: {
+        maxStorageBufferBindingSize: 134_217_728,
+        maxBufferSize: 268_435_456,
+        maxComputeWorkgroupSizeX: 128,
+      },
+      requestDevice: async () => {
+        deviceCalls++;
+        throw new Error('must not be called');
+      },
+    };
+    const gpu = { requestAdapter: async () => adapter };
+    Object.defineProperty(globalThis, 'navigator', { value: { gpu }, configurable: true });
+    try {
+      const rejected = await probeWebGpu();
+      expect(rejected).toMatchObject({
+        supported: false,
+        isFallbackAdapter: true,
+        reason: 'software-adapter',
+        limits: null,
+      });
+      expect(rejected.adapterInfo).toEqual({
+        vendor: 'mock',
+        architecture: 'swiftshader',
+        device: 'sw',
+        description: '',
+      });
+      expect(deviceCalls).toBe(0);
+
+      const allowed = await probeWebGpu({ rejectFallbackAdapter: false });
+      expect(allowed).toMatchObject({
+        supported: true,
+        isFallbackAdapter: true,
+        limits: {
+          maxStorageBufferBindingSize: 134_217_728,
+          maxBufferSize: 268_435_456,
+          maxComputeWorkgroupSizeX: 128,
+        },
+      });
+      expect(deviceCalls).toBe(0);
+
+      const reasons: string[] = [];
+      const accel = await createWebGpuAccelerator({ onFallback: (reason) => reasons.push(reason) });
+      expect(accel.available).toBe(false);
+      expect(reasons).toEqual(['software-adapter']);
+      expect(deviceCalls).toBe(0);
+
+      await expect(createWebGpuAccelerator({ fallback: 'strict' })).rejects.toMatchObject({
+        code: 'WEBGPU_UNAVAILABLE',
+      });
+
+      // no adapter at all → no-adapter
+      Object.defineProperty(navigator, 'gpu', {
+        value: { requestAdapter: async () => null },
+        configurable: true,
+      });
+      expect(await probeWebGpu()).toMatchObject({
+        supported: false,
+        isFallbackAdapter: false,
+        reason: 'no-adapter',
+        limits: null,
+      });
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'navigator', original);
+      else delete (globalThis as unknown as { navigator?: unknown }).navigator;
+    }
   });
 });

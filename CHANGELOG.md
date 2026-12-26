@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+Optional WebGPU accelerator (`@gkzlabs/image-codecs/webgpu`), zero-impact subpath (pure TypeScript + WGSL strings, no WASM, 0 runtime deps, ≤10 kB brotli, CSP-safe). Rust WASM stays the bit-exact deterministic default; the GPU path is opt-in and visually identical (≤ 1 LSB per channel).
+
+### Added
+
+- `probeWebGpu(options?)` — checks WebGPU readiness **without creating a device**: returns `supported`, `isFallbackAdapter`, `reason` (`'no-navigator-gpu' | 'no-adapter' | 'software-adapter'`), `limits` and `adapterInfo`. With default `rejectFallbackAdapter: true` software adapters (`isFallbackAdapter === true`, or adapter info naming SwiftShader/llvmpipe/software/basic render) are rejected as `'software-adapter'` and `requestDevice()` is not called; `rejectFallbackAdapter: false` accepts them (used by CI parity tests).
+- `createWebGpuAccelerator(options?)` — `{ available, limits, dispose() }` with `device?`, `minPixelsSingleOp` (default 2 000 000), `minPixelsChained` (default 500 000), `fallback: 'auto' | 'strict'`, `onFallback(reason, op?)`, `rejectFallbackAdapter` (default true). Observes `device.lost`, caches compiled `GPUComputePipeline`s per `GPUDevice` in a `WeakMap`; `dispose()` is idempotent and never destroys a borrowed `device`.
+- `CodecErrorCode` `'WEBGPU_UNAVAILABLE'` — thrown only when `fallback: 'strict'` and WebGPU cannot be used; fallback reasons `'unsupported' | 'software-adapter' | 'device-lost' | 'below-threshold' | 'exceeds-limits' | 'unsupported-op'`.
+- `/pipeline` integration: `fromRgba(image, { accelerator })` and `fromSvg(svg, { accelerator, ... })`. Consecutive GPU-capable steps (`resize` linear-light, `blur`, `sharpen`, `grayscale`, `rotate`, `flip`, `crop`, `composite`) run as one GPU-resident run — one upload, one command encoder with ping-pong f32 buffers, one `mapAsync` readback, all per-run buffers destroyed in `finally`. `quantize`, `trim`, `convertIcc`, custom steps and encoders stay on WASM and split runs; unsupported/below-threshold/over-limit plans fall back to WASM automatically.
+- WGSL compute shaders (Phase 1, bounds-checked, premultiplied alpha like `crates/ops`): `resize` (2-pass separable Lanczos3 / Mitchell / Bilinear / Catmull-Rom, linear-light), `blur` (2-pass separable Gaussian σ ≤ 64), `sharpen` (blur + unsharp mask), `grayscale` (Rec. 709), `rotate` 90/180/270, `flip` H/V, `crop`, `composite` (source-over + gravity + opacity). The default sRGB resize (`fast_image_resize` fixed-point kernels) is intentionally not a GPU op and falls back to WASM.
+- Docs: `docs/RFC-webgpu.md`; README `/webgpu` section; `/webgpu` brotli budget ≤ 10 kB in `scripts/check-size.mjs`; CI runs the WebGPU browser spec per browser (Chromium with `--enable-unsafe-webgpu` + SwiftShader flags).
+- Tests: Node `tests/node.spec.ts` (4 new: probe no-navigator-gpu, strict `WEBGPU_UNAVAILABLE`, byte-identical pipeline fallback, mocked software adapter rejection/allow + `requestDevice` not called) → 90 Node tests; `tests/webgpu.browser.spec.ts` + `vitest.webgpu.config.ts` (`npm run test:webgpu`): probe/default policy per adapter, GPU parity vs WASM (`maxAbsDiff ≤ 1`, 0 for flip/rotate/crop/composite), GPU-resident `resize → blur → sharpen → composite → encodePng`, `dispose()` semantics, Firefox/WebKit fallback clean when no WebGPU (WebKit with hardware WebGPU also passes the parity suite).
+
 ## [0.4.0] - 2026-12-26
 
 Performance and resource pass on the three hot paths (`/quantize`, `/ops`, `/png`). Public API
@@ -169,7 +183,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.5.0
 [0.4.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.4.0
 [0.3.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.3.0
 [0.2.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.2.0

@@ -105,3 +105,7 @@ jobs:
         env:
           PW_BROWSER: ${{ matrix.browser }}
         run: npx vitest run --config vitest.browser.config.ts
+      - name: WebGPU browser tests (Chromium gets --enable-unsafe-webgpu / SwiftShader; others verify fallback)
+        env:
+          PW_BROWSER: ${{ matrix.browser }}
+        run: npx vitest run --config vitest.webgpu.config.ts
