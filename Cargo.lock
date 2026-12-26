@@ -323,7 +323,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "image-codecs-common",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "png",
  "wasm-bindgen",
  "zopfli",
