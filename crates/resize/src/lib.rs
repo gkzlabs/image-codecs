@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)] // fixed-size pixel loops in SIMD128 kernels
 //! High-quality RGBA resize.
 //!
 //! Two pipelines:

@@ -1,0 +1,101 @@
+{
+  "description": "Deterministic output contract for @gkzlabs/image-codecs 1.x — SHA-256 of fixed inputs; changing any hash is a breaking change.",
+  "outputs": {
+    "avif-q60-s8": {
+      "sha256": "8e2589e9af7a9f849b46614cf677d77d423066efe0e9df5cc819943e94557efc",
+      "length": 695
+    },
+    "jpeg-q82-progressive": {
+      "sha256": "12bed6e512bde2719bb5dd69cabb535c09d3c897cf53423cec0eb287a952c8a2",
+      "length": 1381
+    },
+    "jpeg-q82-420": {
+      "sha256": "6b0f6cc046a9d85e279c74bf2e80245a15fca89f8badca2bc58647ab3d85c05a",
+      "length": 1039
+    },
+    "png-l0": {
+      "sha256": "72264401303af51f1d700ab45da1823cd4c079e89cef9e45e7a42af8ad55a6ce",
+      "length": 3768
+    },
+    "png-l1": {
+      "sha256": "bc407bbc38fbff64f790cf95d8851f52c5a21b90dd07b69b6416d81619c8aab1",
+      "length": 3538
+    },
+    "png-l2": {
+      "sha256": "4cbd0fc532a1c736659e3873dcbadc13ebbdcd365fdff45fb25f1d77dc9c12e6",
+      "length": 3287
+    },
+    "png-l1-alpha": {
+      "sha256": "2a4c466f6b64b46c6ead9be29281ab2ef1d581b4abe1ffce0ee868fc5d3c5772",
+      "length": 4550
+    },
+    "quantize-256-floyd": {
+      "sha256": "348c47774f38b8cfe564b29d46158dc27bb2389b941d019a8fbd84abbf18ec04",
+      "length": 3328
+    },
+    "png-indexed-l1": {
+      "sha256": "5763df0b57b6363732137c87a9437781977dac5faa0db0590a905b5807b42421",
+      "length": 2231
+    },
+    "resize-lanczos3-srgb": {
+      "sha256": "abfeebe36ab9a3cfa4e1394623257a9dd55f380c58e8c11e68a74ebb7ede8fa3",
+      "length": 4800
+    },
+    "resize-mitchell-srgb": {
+      "sha256": "bc2ad11a9ca0e09f4a4a9dd4fbb55211ff79132d9491d00a97da9b0070ba8a4c",
+      "length": 4800
+    },
+    "resize-bilinear-srgb": {
+      "sha256": "b9544b079c40b7c030e06989ba9ce083b7000f3e7a8b14e94c44f6d31c1d7840",
+      "length": 4800
+    },
+    "resize-lanczos3-linear": {
+      "sha256": "c059d4f9a7604ac3fcfb88d3839d73fc814586fde3a97859498edda154b2c141",
+      "length": 4800
+    },
+    "ops-crop": {
+      "sha256": "5c2578026772bddfc05d951679a269e8f2d495d84ab5a6d5c24ac05f41dfb77e",
+      "length": 4800
+    },
+    "ops-trim": {
+      "sha256": "3d3f0f067b4b11e369d9629aedbecf57f1c5632bb4ea9cc5f4e4ec1b05ddae73",
+      "length": 1536
+    },
+    "ops-rotate-90": {
+      "sha256": "7197917d58c73409885a2396d8f2214324290f6956b811c43512f694d924e23a",
+      "length": 12288
+    },
+    "ops-flip-h": {
+      "sha256": "a823441ec59a59be7e25a339d7e1520d13d96ef5be06e0d4579c43bce25cde2f",
+      "length": 12288
+    },
+    "ops-composite": {
+      "sha256": "a0f54cc7dd38d162c36895370cd5b6061ee7ae5912dccf6c62b54d1e991c6883",
+      "length": 12288
+    },
+    "ops-blur-sigma2": {
+      "sha256": "501bcb90b92ed7b173c7a5d34ca85991238f9651e0465938d1b3d57eadcc2e56",
+      "length": 12288
+    },
+    "ops-sharpen-1-1": {
+      "sha256": "f863cb6e9e7c475523c9dbba3808976873193c0844ea079c96e5c7bcdccd9327",
+      "length": 12288
+    },
+    "ops-grayscale": {
+      "sha256": "204408b16180fb59984115faffeccfee83a0980d9ce2a8d6a17c3ce748c853db",
+      "length": 12288
+    },
+    "ops-icc-srgb": {
+      "sha256": "b53fb495e8dfcddb44a3297fdedd42f8f0853ed7769dfc39d99defa45987896a",
+      "length": 12288
+    },
+    "svg-red-rect": {
+      "sha256": "5b865be3050c75df76c41a9840fbd42734e67498edf258c13c1d8822d64ee658",
+      "length": 2304
+    },
+    "pipeline-resize-quantize-png": {
+      "sha256": "d2b688fc77fdf1872f5759d32a91f4e583df4dd24c707d4e79769a0b30d80a78",
+      "length": 714
+    }
+  }
+}

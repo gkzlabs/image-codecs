@@ -291,3 +291,196 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     );
   }
 }
+
+
+// ---- Phase 2 full benchmark (1080p photo + UI capability) ---------------------
+
+function median(sorted) {
+  const n = sorted.length;
+  if (n === 0) return null;
+  return n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+}
+
+function summarizeRuns(ms) {
+  const sorted = [...ms].sort((a, b) => a - b);
+  return {
+    rounds: ms.length,
+    timesMs: ms,
+    medianMs: median(sorted),
+    p95Ms: sorted[Math.min(sorted.length - 1, Math.ceil(0.95 * sorted.length) - 1)],
+  };
+}
+
+/** Tune `quality` by bisection to the largest SSIM not exceeding `target` (closest if not reachable). */
+async function tuneQuality(candidate, baseOptions, target, format, inputPath, width, height, srcRgba, tag) {
+  let lo = 1;
+  let hi = 100;
+  let best = null;
+  for (let i = 0; i < 7 && lo <= hi; i++) {
+    const mid = Math.floor((lo + hi) / 2);
+    const options = { ...baseOptions, quality: mid };
+    const job = runNodeJob(candidate, { inputPath, width, height, options, warmups: 0, tag });
+    if (job.error) throw new Error(`${candidate} tune failed: ${job.error}`);
+    const out = readFileSync(job.result.outPath);
+    const decoded = await decodeOutput(format, out);
+    const q = measureQuality(srcRgba, decoded.rgba, width, height);
+    const trial = { quality: mid, ssim: q.ssim, psnr: q.psnr, outputBytes: out.length };
+    if (!best || Math.abs(trial.ssim - target) < Math.abs(best.ssim - target)) best = trial;
+    if (Math.abs(trial.ssim - target) <= 0.002) break;
+    if (trial.ssim < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return { ...best, target };
+}
+
+async function runMeasured(candidate, options, format, inputPath, width, height, srcRgba, rounds, tag) {
+  const job = runNodeJob(candidate, { inputPath, width, height, options, warmups: rounds, tag });
+  if (job.error) throw new Error(`${candidate} failed: ${job.error}`);
+  const r = job.result;
+  const out = readFileSync(r.outPath);
+  let quality = null;
+  if (format !== 'rgba') {
+    const decoded = await decodeOutput(format, out);
+    quality = measureQuality(srcRgba, decoded.rgba, width, height);
+  }
+  return {
+    candidate,
+    format,
+    options,
+    outputBytes: r.outputBytes,
+    outputWidth: r.outputWidth,
+    outputHeight: r.outputHeight,
+    outputSha256: r.outputSha256,
+    outPath: r.outPath,
+    quality,
+    cold: r.phase,
+    importCompileMs: r.importCompileMs,
+    firstEncodeMs: r.firstEncodeMs,
+    runs: summarizeRuns(r.warmMs),
+    peakRssBytes: r.peakRss?.bytes ?? null,
+    peakRssSource: r.peakRss?.source,
+    wasmMemoryBytes: r.wasmMemoryBytes ?? null,
+  };
+}
+
+/** Full Node benchmark on the 1080p CC0 photo (+ UI quantize & linear-light capability rows). */
+export async function runNodeFull() {
+  const photoPath = join(here, 'corpus/.cache/photo-1920x1080.rgba');
+  const uiPath = join(here, 'corpus/.cache/ui-1920x1080.rgba');
+  if (!existsSync(photoPath) || !existsSync(uiPath)) {
+    throw new Error('Corpus cache missing — run `node corpus/prepare.mjs` first');
+  }
+  mkdirSync(join(here, 'results'), { recursive: true });
+  const W = 1920;
+  const H = 1080;
+  const src = readFileSync(photoPath);
+  const uiSrc = readFileSync(uiPath);
+  const target = 0.95;
+  const rows = [];
+  const qualityTuning = {};
+  const push = (row) => rows.push(row);
+
+  // lossy rows tuned to the same SSIM target
+  for (const [task, candidates, baseOptions, rounds, format] of [
+    ['avif', ['gkzlabs-avif', 'jsquash-avif'], { speed: 6 }, 3, 'avif'],
+    ['jpeg', ['gkzlabs-jpeg', 'jsquash-jpeg'], { progressive: true }, 7, 'jpeg'],
+  ]) {
+    for (const candidate of candidates) {
+      const tuned = await tuneQuality(candidate, baseOptions, target, format, photoPath, W, H, src, 'tune');
+      const options = { ...baseOptions, quality: tuned.quality };
+      const row = await runMeasured(candidate, options, format, photoPath, W, H, src, rounds, `full-${candidate}`);
+      row.task = task;
+      row.qualityTuning = tuned;
+      qualityTuning[candidate] = tuned;
+      push(row);
+      console.log(`[node-full] ${candidate} quality=${tuned.quality} ssim=${tuned.ssim.toFixed(4)} median=${row.runs.medianMs.toFixed(1)} ms`);
+    }
+  }
+
+  for (const [task, candidate, options, rounds] of [
+    ['png', 'gkzlabs-png-l1', { level: 1 }, 7],
+    ['png', 'gkzlabs-png-l2', { level: 2 }, 3],
+    ['png', 'jsquash-png', {}, 7],
+    ['png', 'jsquash-png-oxipng', { level: 2 }, 3],
+  ]) {
+    const row = await runMeasured(candidate, options, 'png', photoPath, W, H, src, rounds, `full-${candidate}`);
+    row.task = task;
+    push(row);
+    console.log(`[node-full] ${candidate} median=${row.runs.medianMs.toFixed(1)} ms bytes=${row.outputBytes}`);
+  }
+
+  for (const candidate of ['gkzlabs-resize', 'jsquash-resize']) {
+    const options =
+      candidate === 'gkzlabs-resize'
+        ? { width: 1280, height: 720, filter: 'lanczos3' }
+        : { width: 1280, height: 720, method: 'lanczos3', fitMethod: 'stretch', premultiply: true, linearRGB: false };
+    const row = await runMeasured(candidate, options, 'rgba', photoPath, W, H, src, 7, `full-${candidate}`);
+    row.task = 'resize';
+    push(row);
+    console.log(`[node-full] ${candidate} median=${row.runs.medianMs.toFixed(1)} ms`);
+  }
+  const rzA = rows.find((r) => r.candidate === 'gkzlabs-resize');
+  const rzB = rows.find((r) => r.candidate === 'jsquash-resize');
+  if (rzA && rzB) {
+    const a = readFileSync(rzA.outPath);
+    const b = readFileSync(rzB.outPath);
+    rzA.qualityVsJsquash = measureQuality(a, b, rzA.outputWidth, rzA.outputHeight);
+    rzB.qualityVsJsquash = { ...measureQuality(a, b, rzB.outputWidth, rzB.outputHeight), reference: true };
+  }
+
+  // capability-only rows
+  {
+    const row = await runMeasured(
+      'gkzlabs-png-quantize',
+      { colors: 256, dither: 'floyd-steinberg', level: 1 },
+      'png',
+      uiPath,
+      W,
+      H,
+      uiSrc,
+      3,
+      'full-quantize',
+    );
+    row.task = 'quantize';
+    row.capabilityOnly = true;
+    row.input = 'ui-1920x1080';
+    push(row);
+    console.log(`[node-full] gkzlabs-png-quantize median=${row.runs.medianMs.toFixed(1)} ms bytes=${row.outputBytes}`);
+  }
+  {
+    const row = await runMeasured(
+      'gkzlabs-resize-linear',
+      { width: 1280, height: 720, filter: 'lanczos3', linearLight: true },
+      'rgba',
+      photoPath,
+      W,
+      H,
+      src,
+      7,
+      'full-resize-linear',
+    );
+    row.task = 'resize-linear';
+    row.capabilityOnly = true;
+    row.input = 'photo-1920x1080';
+    push(row);
+    console.log(`[node-full] gkzlabs-resize-linear median=${row.runs.medianMs.toFixed(1)} ms`);
+  }
+
+  const report = {
+    runner: 'node',
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    input: { id: 'photo-1920x1080', width: W, height: H },
+    qualityTarget: target,
+    rows,
+  };
+  writeFileSync(join(here, 'results', 'full-node.json'), JSON.stringify(report, null, 2) + '\n');
+  return report;
+}
+
+if (process.argv.includes('--full')) {
+  mkdirSync(join(here, 'results'), { recursive: true });
+  await runNodeFull();
+  console.log('[run-node] full Node benchmark done -> results/full-node.json');
+}

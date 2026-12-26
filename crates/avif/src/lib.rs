@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)] // fixed-size pixel loops in test helpers
 //! AVIF encoder — `ravif` (pure Rust AV1 encoder) on top of `image-codecs-common`.
 //!
 //! Raw export surface (used through the wasm-bindgen glue from `src/avif.ts`):

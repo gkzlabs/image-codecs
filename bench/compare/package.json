@@ -2,14 +2,14 @@
   "name": "image-codecs-compare",
   "version": "0.1.0",
   "private": true,
-  "description": "Comparative benchmark harness for @gkzlabs/image-codecs vs @jsquash/* and browser Canvas2D (separate from the published package)",
+  "description": "Comparative benchmark harness for @gkzlabs/image-codecs vs @jsquash/* and browser Canvas2D (private, separate from the published package)",
   "type": "module",
   "scripts": {
     "corpus": "node corpus/prepare.mjs",
     "smoke": "node smoke.mjs",
-    "node": "node run-node.mjs",
-    "browser": "node run-browser.mjs",
-    "report": "node report.mjs"
+    "node-bench": "node run-node.mjs --full",
+    "browser-bench": "node full-browser.mjs",
+    "full": "node run-node.mjs --full && node full-browser.mjs && node full.mjs && node report.mjs"
   },
   "devDependencies": {
     "@jsquash/avif": "2.1.1",

@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::too_many_arguments)] // fixed-size pixel loops; wasm boundary carries guard args
 //! Pixel operations for `@gkzlabs/image-codecs/ops` — all Pure Rust, no C.
 //!
 //! Geometry: `crop_rgba`, `trim_rgba` (auto-trim a uniform / transparent
@@ -1270,7 +1271,7 @@ mod tests {
 
     #[test]
     fn trim_of_a_uniform_image_is_one_pixel() {
-        let rgba = vec![9u8, 8, 7, 6].repeat(5 * 5);
+        let rgba = [9u8, 8, 7, 6].repeat(5 * 5);
         let packed = trim_rgba_native(&rgba, 5, 5, 0, DEFAULT_MAX_PIXELS).unwrap();
         assert_eq!(packed.len(), 20);
         let dims: Vec<u32> = (0..4)

@@ -12,7 +12,7 @@ description = "Pixel operations (crop/trim/rotate/flip/composite/blur/sharpen/gr
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-image-codecs-common = { path = "../common", version = "0.7.0" }
+image-codecs-common = { path = "../common", version = "1.0.0" }
 wasm-bindgen = "0.2.131"
 # moxcms 0.9.3 — Pure Rust ICC colour management (BSD-3-Clause OR Apache-2.0).
 # `lut` is the transform engine for 8-bit RGB/RGBA profiles.

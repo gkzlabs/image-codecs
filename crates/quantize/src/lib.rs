@@ -1,3 +1,8 @@
+#![allow(
+    clippy::chunks_exact_to_as_chunks,
+    clippy::useless_vec,
+    clippy::needless_range_loop
+)] // fixed-size pixel loops; deliberate heap histograms/LUT loops
 //! RGBA8 → indexed palette quantization (`exoquant` 0.2, MIT).
 //!
 //! `quantize_rgba_native` builds a palette (RGBA entries, at most `max_colors`)
@@ -36,6 +41,7 @@
 //!    * `FLOYD_STEINBERG` — 7/3/5/1 error diffusion on f32 RGB with two row
 //!      buffers (alpha is not diffused, and fully transparent pixels map to
 //!      the most transparent palette entry without spreading error).
+//!
 //!    Every remap path reads the table only — no per-pixel nearest search.
 //! 5. `compact_palette` — unused / duplicate entries dropped, indices remapped.
 //!
@@ -536,10 +542,9 @@ fn remap_indices(
             let pb: Vec<i32> = palette.iter().map(|c| c.b as i32).collect();
             let mut cur = vec![0i32; width * 3];
             let mut next = vec![0i32; width * 3];
-            let mut pending = [0i32; 3];
             for y in 0..height {
                 let row = y * width;
-                pending = [0, 0, 0];
+                let mut pending = [0, 0, 0];
                 for x in 0..width {
                     let o = (row + x) * 4;
                     let a = if opaque { 255 } else { rgba[o + 3] as i32 };
@@ -715,7 +720,7 @@ mod tests {
         let pixels = (width * height) as usize;
         assert!(packed.len() >= PACKED_HEADER_LEN);
         let count = u32::from_le_bytes(packed[..4].try_into().unwrap()) as usize;
-        assert!(count >= 1 && count <= 256, "palette count {count}");
+        assert!((1..=256).contains(&count), "palette count {count}");
         assert_eq!(
             packed.len(),
             PACKED_HEADER_LEN + pixels + count * 4,
@@ -987,7 +992,7 @@ mod tests {
 
     #[test]
     fn single_color_image_compacts_to_one_entry() {
-        let rgba = vec![42u8, 43, 44, 255].repeat(16 * 16);
+        let rgba = [42u8, 43, 44, 255].repeat(16 * 16);
         let packed = quantize_rgba_native(
             &rgba,
             16,

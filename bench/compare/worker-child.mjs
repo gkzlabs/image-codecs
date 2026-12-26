@@ -52,6 +52,28 @@ const COMPONENTS = {
   'jsquash-resize': [{ entry: join(NM, '@jsquash/resize/index.js'), wasm: join(NM, '@jsquash/resize/lib/resize/pkg/squoosh_resize_bg.wasm'), initName: 'initResize' }],
 };
 
+const GLUES = {
+  'gkzlabs-avif': [join(ROOT, 'dist/wasm/avif/avif.js')],
+  'gkzlabs-jpeg': [join(ROOT, 'dist/wasm/jpeg/jpeg.js')],
+  'gkzlabs-png-l1': [join(ROOT, 'dist/wasm/png/png.js')],
+  'gkzlabs-png-l2': [join(ROOT, 'dist/wasm/png/png.js')],
+  'gkzlabs-png-quantize': [join(ROOT, 'dist/wasm/png/png.js'), join(ROOT, 'dist/wasm/quantize/quantize.js')],
+  'gkzlabs-resize': [join(ROOT, 'dist/wasm/resize/resize.js')],
+  'gkzlabs-resize-linear': [join(ROOT, 'dist/wasm/resize/resize.js')],
+};
+
+async function measureWasmMemories(candidate) {
+  const glues = GLUES[candidate];
+  if (!glues) return null;
+  let total = 0;
+  for (const g of glues) {
+    const mod = await import(url(g));
+    const exports = await mod.default(); // already initialised by the codec -> returns cached exports
+    total += exports?.memory?.buffer?.byteLength ?? 0;
+  }
+  return total;
+}
+
 async function importComponent(comp) {
   const mod = await import(url(comp.entry));
   return mod;
@@ -160,6 +182,7 @@ async function main() {
     else writeFileSync(outPath.replace(/\.[^.]+$/, '') + '.rgba', last.rgba);
   }
   const outBuf = last.bytes ?? last.rgba;
+  const wasmMemoryBytes = await measureWasmMemories(candidate);
   const rss = process.memoryUsage();
   const ru = process.resourceUsage();
   const result = {
@@ -175,6 +198,7 @@ async function main() {
     outputWidth: last.width ?? width,
     outputHeight: last.height ?? height,
     outputSha256: sha256(outBuf),
+    wasmMemoryBytes,
     outPath: outPath ? (last.bytes ? outPath : outPath.replace(/\.[^.]+$/, '') + '.rgba') : null,
     memory: {
       rssBefore: null,

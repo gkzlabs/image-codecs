@@ -20,6 +20,7 @@ export {
   type CodecErrorCode,
   type CodecFormat,
   type CommonOptions,
+  type GuardOptions,
   type EncodedImage,
   type ImageDataLike,
   type IndexedPngImage,

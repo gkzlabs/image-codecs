@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)] // keep fixed-size chunks_exact loops: MSRV 1.89 + SIMD-friendly lengths
 //! Pure Rust PNG encoder.
 //!
 //! Pipeline (all in Rust, no C, no Emscripten):

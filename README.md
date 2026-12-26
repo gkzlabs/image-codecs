@@ -71,7 +71,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 | License | browser | Apache-2.0 | MIT |
 | Subpath tree-shaking | — | ✅ per format | ✅ per format |
 | WASM size (brotli) | — | packed binary per codec (see npm) | 18.6–270.9 kB per codec (table below) |
-| npm unpacked size (all subpaths) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **2.81 MB** (`npm pack --dry-run`: 42 files, 2,812,293 B unpacked, 1,065 kB tarball; includes avif + png + jpeg + resize + quantize + ops + svg + pipeline) |
+| npm unpacked size (all subpaths) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **2.82 MB** (`npm pack --dry-run`: 42 files, 2,822,142 B unpacked, 1,068 kB tarball; includes avif + png + jpeg + resize + quantize + ops + svg + pipeline) |
 
 Numbers for the other libraries come from the npm registry (`dist.unpackedSize`, Dec 2026) — they
 change over time; ours are reproduced by `npm run check:size`.
@@ -661,56 +661,45 @@ bad step results, plus whatever the failing step throws).
 
 ## Benchmarks
 
-Median wall time on Node 22 (`npm run bench`), synthetic photo-like RGBA image with gradients,
-texture and a flat card. Full table + machine details:
-[BENCHMARKS.md](https://github.com/gkzlabs/image-codecs/blob/main/BENCHMARKS.md).
+Measured on the 1920×1080 CC0 photograph `photo-1920x1080` (Apple M4 10-core, 24 GB RAM, macOS 27.2.1, Node.js 22.22.3 / Chromium 159). Lossy encoders (AVIF speed 6, JPEG, Canvas JPEG) are bisected per encoder to matched **SSIM 0.95** for fair size comparison; all `@gkzlabs/image-codecs` outputs are bit-exact deterministic. Full methodology, p95, PSNR, WASM memory, browser heap, cold-start split and capability-only rows: [`bench/COMPARISON.md`](./bench/COMPARISON.md) · internal micro-benchmarks: [`BENCHMARKS.md`](./BENCHMARKS.md).
 
-| Image | Operation | Median | Output | Peak Wasm (1080p) |
-| ----- | --------- | -----: | -----: | ----------------: |
-| 1280×720 | avif q50 s6 | 3360.8 ms | 76.7 kB | — |
-| 1280×720 | avif q50 s8 | 3372.5 ms | 76.7 kB | — |
-| 1280×720 | avif q50 s10 | 1428.3 ms | 86.9 kB | — |
-| 1280×720 | png level 1 (zlib-rs stream) | 66.3 ms | 1704.6 kB | — |
-| 1280×720 | png level 2 (zopfli 3) | 5733.6 ms | 1590.9 kB | — |
-| 1280×720 | quantize 256 (floyd) | 75.1 ms | 901.0 kB palette+indices | — |
-| 1280×720 | png indexed q256 (level 1) | 20.4 ms | 502.8 kB | — |
-| 1280×720 | png lossy colors=256 (level 1) | 96.3 ms | 502.8 kB | — |
-| 1280×720 | ops blur sigma 4 | 32.4 ms | 3.52 MB rgba | — |
-| 1280×720 | ops sharpen sigma 1 amount 1 | 21.0 ms | 3.52 MB rgba | — |
-| 1280×720 | svg rasterize (original size) | 36.4 ms | 3.52 MB rgba | — |
-| 1280×720 | jpeg q75 prog 4:4:4 | 21.1 ms | 199.8 kB | — |
-| 1280×720 | jpeg q75 prog 4:2:0 | 15.3 ms | 185.1 kB | — |
-| 1280×720 | resize lanczos3 (half) | 9.7 ms | 0.88 MB rgba | — |
-| 1280×720 | resize lanczos3 (half, linear light) | 7.6 ms | 0.88 MB rgba | — |
-| 1920×1080 | avif q50 s6 | 7493.4 ms | 174.2 kB | 78.8 MB |
-| 1920×1080 | avif q50 s8 | 6833.4 ms | 174.2 kB | 78.8 MB |
-| 1920×1080 | avif q50 s10 | 3045.3 ms | 195.2 kB | 78.8 MB |
-| 1920×1080 | png level 1 (zlib-rs stream) | 144.5 ms | 3743.1 kB | 25.6 MB |
-| 1920×1080 | png level 2 (zopfli 3) | 12865.1 ms | 3502.6 kB | 145.7 MB |
-| 1920×1080 | quantize 256 (floyd) | 115.7 ms | 2026.0 kB palette+indices | 15.7 MB |
-| 1920×1080 | png indexed q256 (level 1) | 44.0 ms | 1175.6 kB | 29.3 MB |
-| 1920×1080 | png lossy colors=256 (level 1) | 153.7 ms | 1175.6 kB | 29.3 MB |
-| 1920×1080 | ops blur sigma 4 | 64.2 ms | 7.91 MB rgba | 51.0 MB |
-| 1920×1080 | ops sharpen sigma 1 amount 1 | 44.3 ms | 7.91 MB rgba | 51.0 MB |
-| 1920×1080 | svg rasterize (original size) | 81.9 ms | 7.91 MB rgba | 17.9 MB |
-| 1920×1080 | jpeg q75 prog 4:4:4 | 47.7 ms | 445.4 kB | 28.3 MB |
-| 1920×1080 | jpeg q75 prog 4:2:0 | 34.3 ms | 412.9 kB | 28.3 MB |
-| 1920×1080 | resize lanczos3 (half) | 22.6 ms | 1.98 MB rgba | 24.2 MB |
-| 1920×1080 | resize lanczos3 (half, linear light) | 16.2 ms | 1.98 MB rgba | 11.9 MB |
+### Speed, Size & Peak Memory (1080p)
 
-Practical notes: AVIF is the slow codec (speed 10 ≈ 2.5× faster than speed 6 for ~12% larger
-output; opaque images automatically skip the alpha plane and peak ~6 MB lower); PNG default
-(`level: 1`, streaming `flate2`+`zlib-rs` + RGBA borrow) is ~89× faster than zopfli `level: 2` for
-~6.8% larger output and 145 ms at 1080p; lossy PNG at 1080p is **1.18 MB vs 3.74 MB** lossless
-(0.31×); `encodePngIndexed` is 44 ms and `quantize` (4-iteration K-Means + SIMD128 LUT remap) is
-116 ms — run it in a Worker for interactive pages; `blur` σ4 is 64 ms at 1080p (radius 12,
-premultiplied f32 plane, SIMD f32x4 taps + SIMD `finish_row`) and `sharpen` σ1 44 ms; `blur` at
-σ ≥ 8 is O(1) in radius (three sliding-window box passes); `rasterizeSvg` at 1080p is 82 ms
-including parsing on every call — cache the pixels if you rasterize the same SVG repeatedly;
-linear-light resize is now **faster** than sRGB resize at 1080p half-size (16.2 vs 22.6 ms) and
-uses a row ring buffer. Peak WASM memory at 1080p is 78.8 MB for AVIF (72.7 MB when opaque),
-25.6 MB for PNG level 1, 15.7 MB for quantize, 51.0 MB for ops blur/sharpen and 11.9 MB for
-linear-light resize — the full table is in `BENCHMARKS.md`.
+| Task | `@gkzlabs/image-codecs` | `@jsquash/*` | Browser `Canvas2D` | Notes |
+|---|---|---|---|---|
+| **AVIF** (speed 6) | **10134 ms** · 164.4 kB · 142.3 MB RSS | 928.5 ms · 167.9 kB · 198.1 MB RSS | N/A | Matched SSIM 0.9517 vs 0.9492; `@gkzlabs` slower but lower Peak RSS |
+| **JPEG** | **44.3 ms** · 354.2 kB · 103.8 MB RSS | 193.1 ms · 257.6 kB · 111.4 MB RSS | 10.6 ms · 294.7 kB | Canvas includes `putImageData` + `convertToBlob`; matched SSIM ~0.95 |
+| **PNG** (lossless) | **122.5 ms** · 2656.5 kB · 119.7 MB RSS | 1610.5 ms · 2435.8 kB · 166.9 MB RSS | 49.5 ms · 3457.9 kB | `@gkzlabs` l1 vs `@jsquash/png`+`oxipng` l2 (`@gkzlabs` l2 zopfli: 19.9 s / 2443.7 kB) |
+| **Resize** (Lanczos3, 1080p → 720p) | **24.0 ms** · 128.4 MB RSS | 61.5 ms · 193.0 MB RSS | 11.5 ms | sRGB; linear-light also built in (32.9 ms); Canvas = upload+`drawImage`+`getImageData` |
+
+### Bundle Size (`.js` + `.wasm` + Runtime Deps)
+
+| Subpath | `@gkzlabs/image-codecs` (Brotli) | `@jsquash/*` (Brotli) | Runtime Deps (`@gkzlabs` / `@jsquash`) |
+|---|---:|---:|---|
+| `/avif` | **271.9 kB** | 835.0 kB | **0** / `wasm-feature-detect` |
+| `/png` | **105.2 kB** | 139.1 kB (`png`+`oxipng` l2) | **0** / `wasm-feature-detect` |
+| `/jpeg` | **25.5 kB** | 59.5 kB | **0** / 0 |
+| `/resize` | 34.2 kB | 21.0 kB | **0** / 0 |
+
+> `@jsquash/resize` is smaller than our `/resize` bundle — reported as-is — but our sRGB Lanczos3 is 2.6× faster in Node and peak RSS is 35% lower. `@jsquash/avif` is 2.5× faster than our AVIF at matched SSIM, while our Peak RSS is 28% lower, our bundle is 3.1× smaller and we have 0 runtime deps. `@gkzlabs` PNG level 1 is smaller and faster than Canvas2D; our zopfli level 2 is much slower than `oxipng` level 2 for comparable size.
+
+Scope of this comparison: 1080p `photo-1920x1080` primary tables + `ui-1920x1080` quantize capability row; 4K and hardware WebGPU rows were not part of this run (see `bench/COMPARISON.md`). Reproduce with `cd bench/compare && npm ci && node corpus/prepare.mjs && npm run full`.
+
+## Stability & SemVer Policy
+
+Starting with **`v1.0.0`** this project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) strictly:
+
+- **MAJOR (`2.0.0`)** — any breaking change to the public API, `CodecErrorCode` values/semantics, option names/defaults that change output, or a change to a locked deterministic output hash. The golden SHA-256 contract lives in [`tests/fixtures/golden-hashes-v1.0.json`](./tests/fixtures/golden-hashes-v1.0.json) (AVIF, JPEG, PNG levels/indexed, resize sRGB/linear-light, quantize, ops, SVG, pipeline) and is enforced by `tests/determinism.spec.ts`.
+- **MINOR (`1.x.0`)** — backwards-compatible additions only: new subpaths/APIs, new optional options (existing defaults and outputs unchanged), performance improvements that keep every locked output hash identical, documentation and benchmark updates.
+- **PATCH (`1.0.x`)** — backwards-compatible bug/security fixes that keep the public API and deterministic outputs unchanged (a bug fix that must change a locked output is treated as MAJOR and documented in `CHANGELOG.md`).
+
+**Public API surface (frozen at 1.0.0):** the package export map subpaths (`.`, `/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`, `/pipeline`, `/webgpu`, `/wasm/*`, `/dist/wasm/*`, `/package.json`), every runtime export of those modules (locked in [`tests/fixtures/api-runtime-v1.0.json`](./tests/fixtures/api-runtime-v1.0.json)), every exported TypeScript type/interface (`CommonOptions`/`GuardOptions`, codec options, `WorkerCodecDescriptor`, `CodecErrorCode`, `WasmSource`, pipeline and WebGPU types), the guard contract (`maxPixels` 50 000 000, `maxDimension` 65 535, `maxMemoryBytes` 256 MiB defaults; `INVALID_OPTION`, `TOO_MANY_PIXELS`, `INVALID_DIMENSIONS`, `MEMORY_BUDGET_EXCEEDED`), and deterministic outputs for the same input/options/version. `dist/utils.js`/`dist/types.js` are internal and not exported; `@jsquash` compatibility is through `WorkerCodecDescriptor` (tested with `@gkzlabs/image-compression` v2.1.0 contract).
+
+**Package format:** ESM-only (`"type": "module"`, `exports` map with per-subpath `types` + `default`, `sideEffects: false`, Node ≥ 18 / browsers / bundlers; no CJS build — use dynamic `import()` from CommonJS). `publint` + `attw --profile esm-only` pass in CI.
+
+**`/webgpu` status:** opt-in accelerator, not required for correctness. It targets real hardware WebGPU adapters only (`probeWebGpu()` rejects software adapters by default; `probeWebGpu({ rejectFallbackAdapter: false })` to allow), automatically falls back to Rust WASM when WebGPU is missing/unsupported/lost or the image is small, and GPU output is visually identical (≤ 1 LSB) rather than bit-exact. The deterministic bit-exact guarantee applies to the WASM paths; `/webgpu` APIs may gain hardware/feature support in minor releases without changing WASM outputs.
+
+**Release integrity:** releases are tagged on `main` after all gates pass and published to npm via Trusted Publishing (OIDC) with SLSA provenance; see `SECURITY.md` for the vulnerability policy and supported versions.
 
 ## CSP and bundlers
 
@@ -905,7 +894,7 @@ npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
 npm run test:rust       # cargo test --workspace  (82 workspace tests + 1 vendored exoquant test + 12 exoquant doc-tests = 95)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (104 tests, incl. WebGPU probe/fallback mocks, init/module-sharing, B2/B3 guards and limit-default/boundary tests)
+npm test                # Vitest, Node (108 tests: node/init/determinism/api-surface, incl. golden hashes and API freeze)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
 npm run test:webgpu     # builds, then WebGPU accelerator spec (3 tests per browser; Chromium gets --enable-unsafe-webgpu)
 npm run check:size      # brotli budgets

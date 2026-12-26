@@ -1,6 +1,6 @@
 {
   "name": "@gkzlabs/image-codecs",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG), resizer, palette quantization, pixel ops (crop/composite/filters/ICC), SVG rasterizer and a lazy pipeline. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
   "author": "GKzLabs",
   "license": "MIT",

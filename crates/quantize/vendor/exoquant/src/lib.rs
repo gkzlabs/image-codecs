@@ -1,3 +1,4 @@
+#![allow(warnings)] // vendored third-party snapshot (MIT); editable torch only in crates/quantize/src/lib.rs
 //! Exoquant is a very high quality image quantization library featuring code for basic
 //! color quantization, K-Means palette optimization and remapping and dithering with
 //! Floyd-Steinberg and ordered ditherers.

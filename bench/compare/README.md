@@ -4,22 +4,18 @@ Isolated, private harness used for the `v1.0.0` comparative report (`bench/COMPA
 Nothing in this directory is published to npm; `@jsquash/*` and Playwright live in this
 directory’s own `package.json` / `package-lock.json` so the main package stays 0-dependency.
 
-## Status — Phase 1 (scaffold + corpus + smoke) complete
+## Status — Phase 2 full benchmark complete (v1.0.0)
 
-- [x] `package.json` pinned (`@jsquash/avif 2.1.1`, `jpeg 1.6.0`, `png 3.1.1`, `oxipng 2.3.0`,
-      `resize 2.1.1`, `playwright-core 1.66.1`) + own lockfile; audit 0 vulns
-- [x] Corpus provenance: two CC0 Wikimedia photos fetched + SHA-256 verified (`manifest.json`,
-      `corpus/MANIFEST.md`); committed `ui-1080p.html` fixture rendered via Playwright; raw RGBA
-      cache gitignored
-- [x] Smoke matrix passes in Node subprocess (`/usr/bin/time -l` peak RSS) and Playwright Chromium
-      (COOP/COEP, `Canvas2D`/`OffscreenCanvas` `putImageData` + `convertToBlob`)
-- [x] Quality: PSNR + SSIM on RGB with one shared decoder (Node: jsquash decoders; browser:
-      Chromium `createImageBitmap`); identical pixels → PSNR ∞ / SSIM 1
-- [x] Bundle size closure (`.js` glue + `.wasm` + transitive deps) with gzip(9) + brotli(11)
-- [x] Cold start split: import → fetch/read → compile → instantiate → first encode
-- [x] Capability-only rows: `/quantize` + `/png`, linear-light resize (no direct competitors)
-- [ ] Phase 2 (after user sign-off): full 1080p/4K/UI protocol, matched-SSIM tuning, p50/p95
-      across rounds, browser network-byte bundle check, WebGPU 4K on real hardware
+- [x] Phase 1 scaffold: pinned private package/lockfile, corpus provenance (`manifest.json`,
+      `MANIFEST.md`, fetched CC0 photos SHA-256 verified + HTML UI fixture), quality/bundle/cold-start
+      primitives, smoke matrix (168 checks) in Node and Playwright Chromium.
+- [x] Phase 2 full protocol on `photo-1920x1080` + `ui-1920x1080`: matched-SSIM lossy tuning,
+      isolated Node subprocess Peak RSS, WASM linear memory, Chromium/Canvas2D, 1080p→720p resize;
+      bundle closure + cold start; `bench/COMPARISON.md` produced (run scope documented there;
+      4K/WebGPU hardware rows are not part of this run).
+- [x] Reproducible outputs: `results/full-node.json`, `results/full-browser.json`,
+      `results/full.json` (gitignored) and committed `bench/COMPARISON.md`.
+- [ ] Optional follow-ups: 4K corpus tables and hardware WebGPU 4K benchmark; periodic re-runs.
 
 ## Quick start
 
@@ -30,17 +26,20 @@ Prerequisites: Node ≥ 18, root package built (`npm run build` at repo root), s
 cd bench/compare
 npm ci
 node corpus/prepare.mjs     # fetch CC0 photos (sha256) + render UI + decode RGBA (~3 s)
-node smoke.mjs              # full smoke matrix (~35 s) → results/smoke.json (gitignored)
-node report.mjs --smoke     # preview report → results/COMPARISON-preview.md (gitignored)
+node smoke.mjs              # fast smoke matrix (168 checks, ~40 s) → results/smoke.json
+npm run full                # full 1080p benchmark (Node ~4 min + browser ~1 min) → ../COMPARISON.md
 ```
 
 Individual runners:
 
 ```bash
+node run-node.mjs --full       # full Node matrix → results/full-node.json
+node full-browser.mjs          # Chromium + Canvas2D matrix → results/full-browser.json
+node full.mjs                  # combine + bundle closure → results/full.json
+node report.mjs                # write bench/COMPARISON.md from results/full.json
 node run-node.mjs --smoke      # → results/smoke-node.json
 node run-browser.mjs           # → results/smoke-browser.json
 node bundle-size.mjs           # static closure table
-node corpus/prepare.mjs --force
 ```
 
 ## Layout
@@ -58,8 +57,10 @@ bench/compare/
 ├── worker-child.mjs                   # single-candidate isolated Node process
 ├── run-node.mjs                       # Node smoke matrix, /usr/bin/time -l peak RSS
 ├── run-browser.mjs                    # Chromium matrix incl. Canvas2D, COOP/COEP, CDP heap
-├── smoke.mjs                          # assertions + results/smoke.json
-├── report.mjs                         # COMPARISON.md generator (preview now, full in Phase 2)
+├── smoke.mjs                          # smoke assertions + results/smoke.json
+├── full.mjs                           # combine full-node + full-browser + bundles → results/full.json
+├── full-browser.mjs                   # full Chromium/Canvas2D matrix
+├── report.mjs                         # write bench/COMPARISON.md from results/full.json
 └── results/                           # gitignored (smoke JSON, preview reports)
 ```
 

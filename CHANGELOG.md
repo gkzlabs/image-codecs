@@ -7,6 +7,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-27
+
+First stable release — public API, error codes and deterministic outputs are frozen under
+Semantic Versioning (see README "Stability & SemVer Policy").
+
+### Highlights
+
+- **9 subpaths, zero runtime dependencies:** `.` (barrel + `createCodecs`), `/avif`, `/png`,
+  `/jpeg`, `/resize`, `/quantize`, `/ops` (crop, trim, rotate, flip, composite, blur, sharpen,
+  grayscale, ICC→sRGB), `/svg` (resvg 0.51), `/pipeline` (pure TS lazy pipeline) and `/webgpu`
+  (opt-in hardware accelerator with automatic WASM fallback); MIT-licensed pure Rust compiled to
+  WASM SIMD128 (`wasm32-unknown-unknown`, `unsafe` only in SIMD128 blocks with `SAFETY` comments,
+  `cargo deny check` clean, 0 runtime npm deps).
+- **Hardening B1–B3:** strict `GuardOptions` validation (`INVALID_OPTION` for `0`/fractional/
+  negative/`NaN`), `maxPixels` (50M), `maxDimension` (65,535/side) and `maxMemoryBytes` (256 MiB)
+  pre-flight guards mirrored in JS and Rust with `INVALID_DIMENSIONS` / `TOO_MANY_PIXELS` /
+  `MEMORY_BUDGET_EXCEEDED`; flat CSR tap tables in linear-light resize with fallible allocation
+  (v0.7.0); all 16 snapshot hashes bit-identical to v0.6.1.
+- **v0.6.x → v1.0.0 performance/memory work:** streaming PNG level 1 (`flate2` + `zlib-rs`) and
+  RGBA borrow (`Cow`) — 25.6 MB peak at 1080p; quantizer SIMD128 histogram/LUT builder + fixed-
+  point Floyd–Steinberg (MAE 256 colours = 3.01); ops blur/sharpen SIMD128 + 3-pass box blur for
+  σ ≥ 8; linear-light resize ring buffer (11.9 MB peak) and CSR table; per-crate wasm-opt tuning
+  (`-O3` for avif/ops/svg); `init(source?)` on every WASM subpath (accepts `WebAssembly.Module`,
+  idempotent + concurrency-safe) and `./wasm/*` exports for WorkerPool module sharing.
+- **v1.0.0 API freeze:** root barrel exports `DEFAULT_MAX_DIMENSION` / `DEFAULT_MAX_MEMORY_BYTES`
+  and the `GuardOptions` alias; runtime export surface locked in
+  `tests/fixtures/api-runtime-v1.0.json`; deterministic output contract locked in
+  `tests/fixtures/golden-hashes-v1.0.json` (24 SHA-256 hashes across AVIF, JPEG, PNG levels/
+  indexed, resize sRGB/linear-light, quantize, ops, SVG, pipeline).
+- **Comparative benchmarks:** `bench/COMPARISON.md` against `@jsquash/*` 2.x/3.x and Browser
+  Canvas2D on a provenance-verified CC0 1080p photo (matched SSIM 0.95; isolated subprocess peak
+  RSS; shared decoders; bundle closure + cold start). Highlights: AVIF `@gkzlabs` 271.9 kB
+  Brotli vs 835.0 kB, 142.3 vs 198.1 MB Peak RSS, 0 runtime deps (slower); JPEG 44.3 vs 193.1 ms
+  Node, Canvas 10.6 ms; PNG l1 122.5 ms vs oxipng l2 1610.5 ms (smaller output at l1 than
+  `@jsquash/png`); resize 24.0 vs 61.5 ms; 0 runtime deps throughout. README Summary tables +
+  full methodology in `bench/COMPARISON.md`.
+- **SLSA provenance & Trusted Publishing:** release workflow publishes to npm via OIDC Trusted
+  Publishing with provenance attestations (SLSA v1 + npm publish attestations) and creates a
+  GitHub Release (`release.yml`).
+
+### Migration notes
+
+From **0.6.0** (and earlier 0.6.x) → **1.0.0** (0.6.1 already included the B1 strict `maxPixels` validation):
+- `maxPixels` default remains 50,000,000, and invalid values (`0`, `0.5`, negatives, `NaN`,
+  `Infinity`) now throw `INVALID_OPTION` instead of silently falling back (B1).
+- New guards are active by default: `maxDimension: 65_535` rejects any side > 65,535 px with
+  `INVALID_DIMENSIONS` (including extreme aspect strips previously allowed under `maxPixels`);
+  `maxMemoryBytes: 256 MiB` rejects operations whose estimated peak exceeds 256 MiB with
+  `MEMORY_BUDGET_EXCEEDED`. Every 1080p operation fits the default. **4K AVIF** (estimate
+  348.6 MB) and **4K PNG level 2–6** (647.2 MB) need an explicit raised `maxMemoryBytes`, e.g.
+  `{ maxMemoryBytes: 512 * 1024 * 1024 }` / `{ maxMemoryBytes: 1024 * 1024 * 1024 }`.
+- JPEG dimensions > 65,535 now report `INVALID_DIMENSIONS` under the default `maxDimension`;
+  raising `maxDimension` still ends in `UNSUPPORTED_OPTION` (encoder u16 limit).
+- `WorkerCodecDescriptor.signature`/`options` gained `maxDimension` and `maxMemoryBytes` after
+  `maxPixels`; use `@gkzlabs/image-compression` v2.1.0+ (the legacy 3-arg
+  `check_dimensions(width, height, maxPixels)` export is unchanged).
+- `init(source?)` is available on every WASM subpath; `./wasm/*` and `./dist/wasm/*` exports are
+  available for sharing compiled modules.
+
+From **0.7.0** → **1.0.0**: no runtime behaviour change — same guards, defaults and output hashes.
+Added `GuardOptions` type alias, root-barrel limit constants, API/golden-hash test locks, formal
+SemVer policy, and comparative benchmark documentation.
+
+### Tests & gates
+
+- Rust: **95 tests** (82 workspace unit + 1 vendored exoquant + 12 doctests) pass; `cargo fmt
+  --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check` pass.
+- Node: **108 Vitest tests** (`tests/node.spec.ts`, `tests/init.spec.ts`,
+  `tests/determinism.spec.ts`, `tests/api-surface.spec.ts`); typecheck/typecheck:test pass.
+- Browser: Playwright 11/11 tests × Chromium/Firefox/WebKit + WebGPU 3/3 × 3 engines.
+- Package/Size: all `.wasm` under brotli budgets; `publint` + `attw --profile esm-only` green;
+  `npm audit` 0 vulnerabilities.
+
 ## [0.7.0] - 2026-12-26
 
 Hardening pass (B2 + B3) before locking the v1.0 API — same `0.6.x` contract, no runtime deps,
@@ -380,7 +453,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v1.0.0
 [0.7.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.7.0
 [0.6.2]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.2
 [0.6.1]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.1

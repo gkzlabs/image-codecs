@@ -118,6 +118,13 @@ export interface CommonOptions {
   maxMemoryBytes?: number;
 }
 
+/**
+ * Alias kept for documentation / release notes: the three resource guards
+ * (`maxPixels`, `maxDimension`, `maxMemoryBytes`) shared by every codec, op,
+ * resize and SVG call. Behaviour is identical to `CommonOptions`.
+ */
+export type GuardOptions = CommonOptions;
+
 /** Where to load the WASM binary / glue from. Omit to use the bundled defaults. */
 export interface WasmLoadOptions {
   /** wasm-bindgen ES glue module (defaults to the copy shipped in this package). */

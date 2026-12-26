@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 # masks and filters — no text layout (fontdb/harfrust), no gzip svgz, no
 # embedded raster image decoders. That keeps the module inside its size budget.
 [dependencies]
-image-codecs-common = { path = "../common", version = "0.7.0" }
+image-codecs-common = { path = "../common", version = "1.0.0" }
 wasm-bindgen = "0.2.131"
 resvg = { version = "0.51.0", default-features = false }
 

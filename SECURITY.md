@@ -4,12 +4,12 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.7.x   | :white_check_mark: (current) |
-| 0.6.x   | :white_check_mark: |
-| 0.5.x / 0.4.x / 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
-| 0.1.x   | :white_check_mark: critical fixes only |
+| 1.x     | :white_check_mark: (current) |
+| 0.7.x   | :white_check_mark: critical fixes only |
+| 0.6.x and older | :x: (superseded — upgrade to 1.x) |
 
-Pre-1.0: only the latest minor receives security fixes.
+From `v1.0.0` the 1.x line is the supported stable API; the latest 1.x minor/patch receives
+security fixes (see the Stability & SemVer Policy in README.md).
 
 ## Reporting a Vulnerability
 
@@ -41,13 +41,17 @@ sure the original message arrived.
 
 ## Security Model
 
-- **Pre-allocation limits** — every codec/op validates `width`/`height` against `maxPixels`
-  (default 50 000 000), `maxDimension` (default 65 535 per side — rejects extreme-aspect strips)
-  and an estimated peak-WASM-memory budget `maxMemoryBytes` (default 256 MiB). The JS wrapper
+- **Pre-allocation limits (`GuardOptions`)** — every codec/op/resize/SVG entry validates
+  `width`/`height` against `maxPixels` (default 50 000 000), `maxDimension` (default 65 535 per
+  side — rejects extreme-aspect strips) and an estimated peak-WASM-memory budget
+  `maxMemoryBytes` (default 256 MiB). Bad values (`0`, fractions, negatives, `NaN`,
+  `Infinity`) throw `INVALID_OPTION`; pixel-count overflow throws `TOO_MANY_PIXELS`; per-side
+  cap throws `INVALID_DIMENSIONS`; over-budget throws `MEMORY_BUDGET_EXCEEDED`. The JS wrapper
   runs the same pure formula before copying pixels into WASM; the Rust entry points re-check
-  before allocating (`MEMORY_BUDGET_EXCEEDED`). Linear-light resize builds flat CSR tap tables
-  (`try_reserve_exact` → `MEMORY_BUDGET_EXCEEDED` instead of an abort) and all row/output buffers
-  use fallible allocation too.
+  before allocating. Linear-light resize builds flat CSR tap tables (`try_reserve_exact` →
+  `MEMORY_BUDGET_EXCEEDED` instead of an abort) and all row/output buffers use fallible
+  allocation too. 4K AVIF / PNG level 2–6 may exceed the default 256 MiB estimate; raise
+  `maxMemoryBytes` explicitly (documented in README Limits).
 
 - **Memory safety** — all codecs are Rust compiled to `wasm32-unknown-unknown`; the WASM sandbox
   bounds every load/store, so a malformed input cannot read outside the module's linear memory.
