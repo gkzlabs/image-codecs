@@ -56,24 +56,39 @@ jobs:
       - name: Publish
         id: publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set +e
-          npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log
+          # 1) Trusted Publishing (GitHub OIDC) first: no auth token in env or
+          #    npmrc, so npm exchanges the GitHub id-token for a publish grant.
+          #    Works hands-free when configured for gkzlabs/image-codecs release.yml.
+          printf 'registry=https://registry.npmjs.org/\n' > /tmp/oidc-npmrc
+          NPM_CONFIG_USERCONFIG=/tmp/oidc-npmrc NODE_AUTH_TOKEN= \
+            npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log
           status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::notice::Trusted Publishing (OIDC) attempt failed (exit $status) — retrying with NPM_TOKEN"
+            # 2) Token publish (works with a full-access token).
+            NODE_AUTH_TOKEN="$NPM_TOKEN" \
+              npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log
+            status=${PIPESTATUS[0]}
+          fi
           set -e
           if [ "$status" -eq 0 ]; then
             echo "staged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -qE "E_STAGE_REQUIRED|EOTP" /tmp/npm-publish.log; then
+          # 3) 2FA-protected package: direct publishes are refused (EOTP /
+          #    E_STAGE_REQUIRED / E403 "Two-factor authentication is required")
+          #    — fall back to `npm stage publish` for a maintainer approval.
+          if grep -qE "E_STAGE_REQUIRED|EOTP|Two-factor authentication is required|E403" /tmp/npm-publish.log; then
             VERSION="$(node -p "require('./package.json').version")"
             REASON="E_STAGE_REQUIRED"
             if grep -q "EOTP" /tmp/npm-publish.log; then
               REASON="EOTP"
             fi
             echo "::notice::npm refused a direct publish ($REASON) — staging @gkzlabs/image-codecs@$VERSION with provenance"
-            npm stage publish --provenance --access public
+            NODE_AUTH_TOKEN="$NPM_TOKEN" npm stage publish --provenance --access public
             echo "staged=true" >> "$GITHUB_OUTPUT"
             {
               echo "### npm publish is staged — 2FA approval required"
