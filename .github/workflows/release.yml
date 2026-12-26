@@ -46,11 +46,13 @@ jobs:
             echo "::error::tag v$TAG does not match package.json version $PKG"
             exit 1
           fi
-      # npm's 2FA-bypass tokens are stage-only for new packages / direct
-      # publishes (npm prints `E_STAGE_REQUIRED`). Try a direct publish first
-      # (works with Trusted Publishing / OIDC or a full-access token); if npm
-      # refuses with E_STAGE_REQUIRED, stage the version with provenance so a
-      # maintainer can approve it with 2FA on npmjs.com.
+      # npm may refuse a direct publish from CI:
+      #  * `E_STAGE_REQUIRED` — 2FA-bypass tokens may only stage publishes
+      #  * `EOTP` — the token needs a one-time password (no bypass, no OIDC)
+      # Try a direct publish first (works with Trusted Publishing / OIDC or a
+      # full-access token); when npm refuses with either error, fall back to
+      # `npm stage publish --provenance` so a maintainer can approve the staged
+      # version with 2FA on npmjs.com.
       - name: Publish
         id: publish
         env:
@@ -64,21 +66,29 @@ jobs:
             echo "staged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -q "E_STAGE_REQUIRED" /tmp/npm-publish.log; then
+          if grep -qE "E_STAGE_REQUIRED|EOTP" /tmp/npm-publish.log; then
             VERSION="$(node -p "require('./package.json').version")"
-            echo "::notice::npm requires staged publishing for this token — staging @gkzlabs/image-codecs@$VERSION"
+            REASON="E_STAGE_REQUIRED"
+            if grep -q "EOTP" /tmp/npm-publish.log; then
+              REASON="EOTP"
+            fi
+            echo "::notice::npm refused a direct publish ($REASON) — staging @gkzlabs/image-codecs@$VERSION with provenance"
             npm stage publish --provenance --access public
             echo "staged=true" >> "$GITHUB_OUTPUT"
             {
               echo "### npm publish is staged — 2FA approval required"
               echo ""
-              echo "\`@gkzlabs/image-codecs@$VERSION\` was staged with provenance. The NPM_TOKEN is stage-only,"
-              echo "so npm keeps the version private until a maintainer approves it:"
+              echo "\`npm publish\` from this token was refused with \`$REASON\` (2FA / stage-only), so"
+              echo "\`@gkzlabs/image-codecs@$VERSION\` was **staged with provenance** instead. It stays"
+              echo "private until a maintainer approves it:"
               echo ""
               echo "1. Open https://www.npmjs.com/package/@gkzlabs/image-codecs (Staged / Pending tab)"
               echo "2. Approve \`@gkzlabs/image-codecs@$VERSION\` with 2FA"
               echo ""
               echo "Or locally: \`npm stage list\` → \`npm stage approve <stage-id>\`"
+              echo ""
+              echo "For hands-free releases, configure Trusted Publishing (GitHub OIDC) for this"
+              echo "package on npm (owner \`gkzlabs\`, repo \`image-codecs\`, workflow \`release.yml\`)."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
