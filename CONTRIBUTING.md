@@ -97,6 +97,12 @@ Maintainers: bump the version in `package.json` (and `Cargo.toml` workspace vers
 CHANGELOG `Unreleased` section under the new version, push a `vX.Y.Z` tag, and `release.yml`
 publishes to npm with `--provenance` and creates the GitHub release.
 
+If the `NPM_TOKEN` secret is a 2FA-bypass token, npm only allows it to *stage* publishes
+(`E_STAGE_REQUIRED`). `release.yml` handles that: it falls back to `npm stage publish --provenance`
+and prints a notice; a maintainer then approves the staged version with 2FA on npmjs.com
+(`npm stage list` → `npm stage approve <stage-id>`). Direct publish works after configuring
+Trusted Publishing (GitHub OIDC) for the package on npm.
+
 ## Reporting security issues
 
 Please follow [SECURITY.md](SECURITY.md) — do not open a public issue for vulnerabilities.
