@@ -1,0 +1,58 @@
+{
+  "description": "Comparator corpus — CC0 photos fetched + verified by sha256, and a committed HTML UI fixture rendered with Playwright Chromium. Raw RGBA caches are gitignored (bench/compare/corpus/.cache/).",
+  "photos": [
+    {
+      "id": "photo-1920x1080",
+      "file": "photo-1920x1080.jpg",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "790c964b9fc25ddc91c1bf4f8ca79ed16b5b175f04b0174c1c2c06cc84c09970",
+      "bytes": 366397,
+      "title": "Landscape-nature-sunset-trees (24243909261)",
+      "author": "www.Pixel.la Free Stock Photos / vectorbeast",
+      "license": "CC0 1.0 Universal (Public Domain Dedication)",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Landscape-nature-sunset-trees_(24243909261).jpg",
+      "original": {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/8a/Landscape-nature-sunset-trees_%2824243909261%29.jpg",
+        "width": 4608,
+        "height": 2592
+      },
+      "fetchUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/8a/Landscape-nature-sunset-trees_%2824243909261%29.jpg/1920px-Landscape-nature-sunset-trees_%2824243909261%29.jpg",
+      "transform": "Wikimedia thumbnail service: width 1920 px (original 4608×2592, 16:9) — no local crop/resize"
+    },
+    {
+      "id": "photo-3840x2160",
+      "file": "photo-3840x2160.jpg",
+      "width": 3840,
+      "height": 2160,
+      "sha256": "85abe45d71a6be1d6628c76740dbb2eb17bed0fe4456157c583b6ec8ff626f6e",
+      "bytes": 1774685,
+      "title": "Cold-snow-winter-mountain (24243607271)",
+      "author": "www.Pixel.la Free Stock Photos / Lee Roylland",
+      "license": "CC0 1.0 Universal (Public Domain Dedication)",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Cold-snow-winter-mountain_(24243607271).jpg",
+      "original": {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/3/31/Cold-snow-winter-mountain_%2824243607271%29.jpg",
+        "width": 3872,
+        "height": 2178
+      },
+      "fetchUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/31/Cold-snow-winter-mountain_%2824243607271%29.jpg/3840px-Cold-snow-winter-mountain_%2824243607271%29.jpg",
+      "transform": "Wikimedia thumbnail service: width 3840 px from original 3872×2178 (16:9 native ≥4K) — no local crop/resize"
+    }
+  ],
+  "ui": [
+    {
+      "id": "ui-1920x1080",
+      "file": "ui-1920x1080.png",
+      "fixture": "ui-1080p.html",
+      "fixtureSha256": "dc1dbeb2fae9879e9fb3278818c7b96a136d3ec9f077cf1fc7864a955bdbe48d",
+      "width": 1920,
+      "height": 1080,
+      "render": "Playwright Chromium (channel chrome) viewport 1920×1080 @ dsf=1, page.screenshot({ omitBackground: true, type: 'png' })",
+      "referenceSha256": "f49fe9a627d57d294fe4a55812cd90eaef0fcda7a4181e6413d4a5ef265a64a4",
+      "notes": "Transparent background outside the app window, semi-transparent chrome/sidebar overlays and crisp UI text. PNG hash is advisory (varies with OS fonts/Chromium build); fetch photos are strict."
+    }
+  ]
+}

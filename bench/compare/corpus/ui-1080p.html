@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>image-codecs comparative corpus — UI 1920×1080</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --brand: #4f46e5;
+    --brand-2: #7c3aed;
+    --ok: #059669;
+    --warn: #d97706;
+    --card: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1920px; height: 1080px; background: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+    overflow: hidden;
+  }
+  .stage {
+    width: 1920px; height: 1080px;
+    padding: 32px;
+    display: flex;
+  }
+  .window {
+    width: 100%; height: 100%;
+    border-radius: 28px;
+    overflow: hidden;
+    background: rgba(248, 250, 252, 0.97);
+    box-shadow: 0 32px 80px rgba(15, 23, 42, 0.28), 0 2px 0 rgba(255, 255, 255, 0.7) inset;
+    display: grid;
+    grid-template-rows: 64px 1fr;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+  }
+  .chrome {
+    display: flex; align-items: center; gap: 18px;
+    padding: 0 24px;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+    border-bottom: 1px solid var(--line);
+  }
+  .dots { display: flex; gap: 10px; }
+  .dots i { width: 14px; height: 14px; border-radius: 50%; display: block; }
+  .dots i:nth-child(1) { background: #ff5f57; }
+  .dots i:nth-child(2) { background: #febc2e; }
+  .dots i:nth-child(3) { background: #28c840; }
+  .address {
+    flex: 1; max-width: 820px; height: 38px; margin: 0 auto;
+    border-radius: 12px; background: #e9eef5; border: 1px solid #dbe3ee;
+    display: flex; align-items: center; padding: 0 16px;
+    font-size: 16px; color: #475569; letter-spacing: 0.1px;
+  }
+  .address b { color: #334155; font-weight: 650; }
+  .chrome .clock { font-size: 16px; font-variant-numeric: tabular-nums; color: #334155; font-weight: 600; }
+  .layout { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  .sidebar {
+    padding: 26px 20px;
+    border-right: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.72);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 4px 10px 18px; }
+  .brand .mark {
+    width: 40px; height: 40px; border-radius: 12px;
+    background: linear-gradient(135deg, var(--brand), var(--brand-2));
+    display: grid; place-items: center; color: white; font-weight: 800; font-size: 18px;
+  }
+  .brand strong { font-size: 19px; letter-spacing: -0.2px; }
+  .brand small { display: block; font-size: 12px; color: var(--muted); font-weight: 500; margin-top: 2px; }
+  .nav-label { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; color: #94a3b8; padding: 14px 12px 6px; }
+  .nav-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 11px 12px; border-radius: 12px; font-size: 16px; font-weight: 550; color: #334155;
+  }
+  .nav-item.active { background: #eef2ff; color: #3730a3; }
+  .nav-item .ico { width: 22px; height: 22px; border-radius: 6px; background: currentColor; opacity: 0.18; }
+  .nav-item .count { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .sidebar .spacer { flex: 1; }
+  .storage {
+    margin: 12px 8px 4px; padding: 16px; border-radius: 16px;
+    background: rgba(15, 23, 42, 0.04); border: 1px solid rgba(15, 23, 42, 0.06);
+  }
+  .storage .bar { height: 8px; border-radius: 99px; background: #dbe3ee; overflow: hidden; margin: 10px 0 8px; }
+  .storage .bar i { display: block; height: 100%; width: 68%; background: linear-gradient(90deg, var(--brand), var(--brand-2)); }
+  .storage small { font-size: 13px; color: var(--muted); }
+  .main { padding: 28px 36px 0; display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+  .topline { display: flex; align-items: flex-end; justify-content: space-between; }
+  h1 { margin: 0; font-size: 34px; letter-spacing: -0.8px; font-weight: 760; }
+  .sub { margin-top: 6px; font-size: 16px; color: var(--muted); }
+  .actions { display: flex; gap: 12px; }
+  .btn {
+    height: 44px; padding: 0 20px; border-radius: 12px; font-size: 15px; font-weight: 650;
+    display: inline-flex; align-items: center; gap: 8px; border: 1px solid #cbd5e1; background: white; color: #1e293b;
+  }
+  .btn.primary { background: linear-gradient(135deg, var(--brand), var(--brand-2)); border-color: transparent; color: white; box-shadow: 0 6px 18px rgba(79, 70, 229, 0.32); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  }
+  .stat .label { font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: 0.02em; }
+  .stat .value { margin-top: 8px; font-size: 30px; font-weight: 760; letter-spacing: -0.6px; font-variant-numeric: tabular-nums; }
+  .stat .delta { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--ok); }
+  .stat .delta.warn { color: var(--warn); }
+  .panel {
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 22px; border-bottom: 1px solid var(--line);
+  }
+  .panel-head h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.2px; }
+  .pill { font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 99px; background: #ecfdf5; color: #047857; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th { text-align: left; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #94a3b8; font-weight: 700; padding: 12px 22px; background: #f8fafc; }
+  td { padding: 12px 22px; border-top: 1px solid #f1f5f9; color: #1e293b; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .file { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; }
+  .file .ext { width: 38px; height: 26px; border-radius: 7px; display: grid; place-items: center; font-size: 11px; font-weight: 800; color: white; }
+  .ext.png { background: #0ea5e9; }
+  .ext.jpg { background: #f59e0b; }
+  .ext.avif { background: #8b5cf6; }
+  .ext.svg { background: #ec4899; }
+  .bar-cell { width: 240px; }
+  .saving { height: 8px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }
+  .saving i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #10b981, #34d399); }
+  .bottom { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; flex: 1; min-height: 0; padding-bottom: 28px; }
+  .codebox { background: #0b1220; color: #cbd5e1; padding: 20px 22px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.75; white-space: pre; overflow: hidden; border-radius: 0 0 20px 20px; }
+  .codebox .k { color: #c4b5fd; } .codebox .s { color: #86efac; } .codebox .c { color: #64748b; } .codebox .f { color: #7dd3fc; }
+  .list { padding: 6px 0; }
+  .list .row { display: flex; align-items: center; gap: 14px; padding: 13px 22px; border-top: 1px solid #f1f5f9; font-size: 15px; }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 750; color: white; }
+  .row .meta { flex: 1; min-width: 0; }
+  .row .meta b { display: block; font-weight: 650; font-size: 15px; }
+  .row .meta small { color: var(--muted); font-size: 13px; }
+  .row .tag { font-size: 12px; font-weight: 650; color: #64748b; font-variant-numeric: tabular-nums; }
+  .glass-badge {
+    position: absolute; right: 64px; top: 82px;
+    padding: 9px 16px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    backdrop-filter: blur(14px);
+    font-size: 14px; font-weight: 700; color: #1e293b;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .glass-badge i { width: 8px; height: 8px; border-radius: 50%; background: #10b981; display: block; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="window">
+      <div class="chrome">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="address"><b>app.image-lab.dev</b>&nbsp;/ workspace / codecs / v1.0.0&nbsp;— benchmark workspace</div>
+        <div class="clock">09:41</div>
+      </div>
+      <div class="layout">
+        <aside class="sidebar">
+          <div class="brand">
+            <div class="mark">IL</div>
+            <div><strong>ImageLab</strong><small>codec workspace</small></div>
+          </div>
+          <div class="nav-label">WORKSPACE</div>
+          <div class="nav-item active"><span class="ico"></span>Overview</div>
+          <div class="nav-item"><span class="ico"></span>Encode queue <span class="count">12</span></div>
+          <div class="nav-item"><span class="ico"></span>Presets <span class="count">8</span></div>
+          <div class="nav-item"><span class="ico"></span>Comparisons <span class="count">4</span></div>
+          <div class="nav-label">ASSETS</div>
+          <div class="nav-item"><span class="ico"></span>Library <span class="count">1,284</span></div>
+          <div class="nav-item"><span class="ico"></span>Exports <span class="count">36</span></div>
+          <div class="nav-item"><span class="ico"></span>Settings</div>
+          <div class="spacer"></div>
+          <div class="storage">
+            <strong style="font-size: 14px;">Workspace storage</strong>
+            <div class="bar"><i></i></div>
+            <small>68% used · 34.2 GB of 50 GB</small>
+          </div>
+        </aside>
+        <main class="main">
+          <div class="topline">
+            <div>
+              <h1>Codec performance overview</h1>
+              <div class="sub">Last run 12 minutes ago · 3 fixtures · deterministic build #220e94b</div>
+            </div>
+            <div class="actions">
+              <span class="btn">Export report</span>
+              <span class="btn primary">Run benchmark</span>
+            </div>
+          </div>
+          <div class="stats">
+            <div class="stat"><div class="label">Total output</div><div class="value">6.42 MB</div><div class="delta">−38.4% vs baseline</div></div>
+            <div class="stat"><div class="label">Median encode</div><div class="value">48.3 ms</div><div class="delta">2.1× faster</div></div>
+            <div class="stat"><div class="label">Peak WASM memory</div><div class="value">25.6 MB</div><div class="delta">bounded by budget</div></div>
+            <div class="stat"><div class="label">SSIM (mean)</div><div class="value">0.964</div><div class="delta warn">target ≥ 0.95</div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Recent encodes</h2>
+              <span class="pill">all checks passed</span>
+            </div>
+            <table>
+              <thead>
+                <tr><th>Asset</th><th>Codec</th><th class="num">Output</th><th class="num">Time</th><th class="bar-cell">Quality vs size</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><span class="file"><span class="ext png">PNG</span> dashboard-hero@2x.png</span></td><td>level 1 · streaming</td><td class="num">1.24 MB</td><td class="num">66.3 ms</td><td><div class="saving"><i style="width: 88%"></i></div></td></tr>
+                <tr><td><span class="file"><span class="ext jpg">JPG</span> product-photo-04.jpg</span></td><td>progressive · 4:4:4</td><td class="num">445.4 kB</td><td class="num">47.7 ms</td><td><div class="saving"><i style="width: 74%"></i></div></td></tr>
+                <tr><td><span class="file"><span class="ext avif">AVIF</span> sunset-landscape.avif</span></td><td>speed 6 · q50</td><td class="num">174.2 kB</td><td class="num">7.49 s</td><td><div class="saving"><i style="width: 96%"></i></div></td></tr>
+                <tr><td><span class="file"><span class="ext svg">SVG</span> marketing-banner.svg</span></td><td>resvg · contain</td><td class="num">32.4 kB</td><td class="num">81.9 ms</td><td><div class="saving"><i style="width: 82%"></i></div></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="bottom">
+            <div class="panel" style="display:flex;flex-direction:column;">
+              <div class="panel-head"><h2>Pipeline snippet</h2><span class="pill">zero dependencies</span></div>
+              <div class="codebox"><span class="c">// resize → quantize → encode on one buffer</span>
+<span class="k">const</span> png = <span class="k">await</span> <span class="f">fromRgba</span>(image)
+  .<span class="f">resize</span>({ width: 1280, height: 720, filter: <span class="s">'lanczos3'</span> })
+  .<span class="f">quantize</span>({ colors: 256, dither: <span class="s">'floyd-steinberg'</span> })
+  .<span class="f">encode</span>(<span class="s">'png'</span>, { level: 1 });
+<span class="c">// MAX_DIMENSION 65,535 · maxMemoryBytes 256 MiB</span></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h2>Team activity</h2><span class="pill">live</span></div>
+              <div class="list">
+                <div class="row"><span class="avatar" style="background:#6366f1">MK</span><div class="meta"><b>Mina K.</b><small>updated avif preset</small></div><span class="tag">2m</span></div>
+                <div class="row"><span class="avatar" style="background:#0ea5e9">JT</span><div class="meta"><b>Jonas T.</b><small>approved screenshot corpus</small></div><span class="tag">8m</span></div>
+                <div class="row"><span class="avatar" style="background:#f59e0b">AL</span><div class="meta"><b>Anong L.</b><small>queued 4K resize run</small></div><span class="tag">14m</span></div>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
