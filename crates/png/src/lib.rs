@@ -89,24 +89,26 @@ fn pick_mode(rgba: &[u8]) -> ColorMode {
     }
 }
 
-fn convert(rgba: &[u8], mode: ColorMode) -> Vec<u8> {
+fn convert(rgba: &[u8], mode: ColorMode) -> std::borrow::Cow<'_, [u8]> {
+    use std::borrow::Cow;
     match mode {
-        ColorMode::Rgba => rgba.to_vec(),
+        // Borrow the caller's RGBA buffer instead of cloning 8.3 MB at 1080p.
+        ColorMode::Rgba => Cow::Borrowed(rgba),
         ColorMode::Rgb => {
             let mut out = Vec::with_capacity(rgba.len() / 4 * 3);
             for px in rgba.chunks_exact(4) {
                 out.extend_from_slice(&px[..3]);
             }
-            out
+            Cow::Owned(out)
         }
-        ColorMode::Gray => rgba.chunks_exact(4).map(|px| px[0]).collect(),
+        ColorMode::Gray => Cow::Owned(rgba.chunks_exact(4).map(|px| px[0]).collect()),
         ColorMode::GrayAlpha => {
             let mut out = Vec::with_capacity(rgba.len() / 2);
             for px in rgba.chunks_exact(4) {
                 out.push(px[0]);
                 out.push(px[3]);
             }
-            out
+            Cow::Owned(out)
         }
     }
 }
@@ -577,8 +579,9 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
 
 /// Encode RGBA8 pixels to PNG.
 ///
-/// * `level` — 0..=6 (clamped). 0..=1 = fast `miniz_oxide`, 2..=6 = `zopfli`
-///   with increasing iterations (2 → 3, 6 → 15).
+/// * `level` — 0..=6 (clamped). 0 = `sirocco` level 1; 1 = streaming `flate2` +
+///   `zlib-rs` level 3 row by row; 2..=6 = `zopfli` with increasing iterations
+///   (2 → 3, 6 → 15).
 /// * `max_pixels` — `0` means the default guard of 50_000_000 pixels
 pub fn encode_png_native(
     rgba: &[u8],
@@ -593,6 +596,7 @@ pub fn encode_png_native(
     let level = level.min(6);
     let mode = pick_mode(rgba);
     let pixels = convert(rgba, mode);
+    let pixels: &[u8] = &pixels;
     let bpp = mode.channels();
     let idat = if level == 1 {
         stream_deflate_level1(&pixels, width as usize, height as usize, bpp)?

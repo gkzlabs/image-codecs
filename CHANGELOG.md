@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+Memory + free-wins pass (kept only measured wins; no API changes, output bytes unchanged for
+every codec; brotli budgets unchanged).
+
+### Changed
+
+- **Linear-light resize (`/resize`) row ring-buffer** — replaced the two full f32 planes
+  (linearized source + full horizontal result) with an on-demand ring buffer of horizontally
+  resampled source rows (`max vertical taps` rows, ~200 KB at 1080p half-size):
+  - 1080p half-size Lanczos3 **27.0 → 16.2 ms** (−40%, now faster than the sRGB path at 22.6 ms)
+  - peak WASM memory **59.3 → 11.9 MB** (−80%)
+  - output verified bit-identical to v0.6.0 (SHA-256 of 16 cases: Lanczos3/Mitchell/Bilinear,
+    down/up/mixed scales, opaque + alpha input). Artifact 69.9 kB raw / 25.4 kB brotli.
+- **PNG RGBA borrow (`/png`)** — `convert(ColorMode::Rgba)` returns `Cow::Borrowed(rgba)`
+  instead of `rgba.to_vec()`:
+  - peak WASM memory @1080p: level 1 **33.9 → 25.6 MB** (−8.3 MB), level 2 (zopfli)
+    **154.0 → 145.7 MB**
+  - output hashes unchanged (levels 0/1/2, alpha, opaque, indexed); level 1 time 146.1 →
+    144.5 ms (unchanged within noise). Artifact 99.0 kB brotli (unchanged).
+- **`svg` joins `wasm-opt -O3`** — sweep of `svg` / `jpeg` / `resize` at `-Oz` / `-O2` / `-O3`
+  (1080p medians, brotli in brackets): svg 98.7 → 90.4 ms [242.5 → 242.1 kB]; jpeg 4:4:4
+  47.8 → 49.7 ms [17.9 → 17.8 kB]; resize sRGB 21.9 → 21.6 ms [24.9 → 24.8 kB] (±1% noise).
+  Only `svg` wins → `WASM_OPT_LEVEL = { avif: '-O3', ops: '-O3', svg: '-O3' }`; `jpeg` and
+  `resize` stay `-Oz`. `BENCHMARKS.md` svg row: 84.2 → 81.9 ms (bench run), artifact
+  248.3 → 247.9 kB brotli on the CI runner.
+- **AVIF opaque `encode_rgb` — verified already automatic in `ravif`, no wrapper change kept** —
+  `ravif` 0.13 `Encoder::encode_rgba` first runs its dirty-alpha scan and then, when every
+  pixel has `a == 255`, calls `encode_rgb_internal_from_8bit` itself (no alpha plane, no
+  alpha encode pass). Measured on 1080p q50 speed 6:
+  | Input | Time | Peak WASM | Output |
+  |---|---:|---:|---:|
+  | all-opaque (auto RGB path) | 6 017 ms | 72.7 MB | 200.0 kB |
+  | with alpha plane (`BENCHMARKS.md` image) | 8 165 ms | 78.8 MB | 174.2 kB |
+  A direct `encode_raw_planes_8_bit` bypass was prototyped and reverted: the public API expects
+  planes already converted to YCbCr, so matching `encode_rgba` byte-for-byte would need ravif's
+  private RGB→YCbCr conversion (prototype output differed: 312 vs 321 bytes) and pre-packing an
+  RGB copy (+6.2 MB peak). The wrapper therefore stays on `encode_rgba`; default `speed: 6` and
+  the output contract are untouched. `BENCHMARKS.md` memory column for AVIF stays 78.8 MB.
+- **Benchmarks** — `BENCHMARKS.md` regenerated: PNG l1 peak 25.6 MB, PNG l2 145.7 MB,
+  linear-light resize 11.9 MB / 16.2 ms; AVIF 78.8 MB, quantize 15.7 MB, ops 51.0 MB,
+  svg 17.9 MB, jpeg 28.3 MB unchanged.
+- **Docs** — README (memory guard paragraph, PNG/resize notes, size table, benchmark table,
+  roadmap 3.4, "Pure Rust" wording now notes the documented SIMD `unsafe` blocks), SECURITY
+  (PNG and resize peak-memory notes), this entry.
+- Tests: 71 workspace Rust and 90 Node tests pass; `cargo fmt --check`, `cargo deny check` clean.
+
 ## [0.6.0] - 2026-12-26
 
 Performance pass 2 (kept only measured wins; sizes are CI-runner brotli kB, budgets unchanged).
@@ -206,7 +253,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.1
 [0.6.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.0
 [0.5.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.5.0
 [0.4.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.4.0

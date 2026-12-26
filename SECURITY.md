@@ -61,9 +61,14 @@ sure the original message arrived.
   (MIT OR Apache-2.0) with the pure-Rust `zlib-rs` backend (Zlib licence); no C sources are
   compiled (`cargo deny check` verifies licences/advisories/bans/sources).
 - **PNG memory** — level 1 filters and deflates one row at a time into `flate2`'s safe
-  `Write` encoder instead of collecting the full filtered stream (≈8.3 MB at 1080p): peak WASM
-  memory drops from 42.5 MB to 34.1 MB in the benchmark. Level 0 (`sirocco`) and the
-  indexed-PNG path keep the collected buffer; levels 2..=6 (`zopfli`) need the full stream.
+  `Write` encoder instead of collecting the full filtered stream (≈8.3 MB at 1080p), and RGBA
+  output borrows the caller's input buffer (`Cow::Borrowed`) instead of cloning it: peak WASM
+  memory drops from 42.5 MB (v0.5) to 25.6 MB in the benchmark (33.9 MB with only streaming).
+  Level 0 (`sirocco`) and the indexed-PNG path keep the collected buffer; levels 2..=6
+  (`zopfli`) need the full stream (145.7 MB).
+- **Linear-light resize memory** — `/resize` streams source rows through a ring buffer of
+  vertical taps instead of allocating two full f32 planes: 1080p half-size peak WASM memory
+  drops from 59.3 MB to 11.9 MB; output is bit-identical.
 - **No dynamic code generation** — no Emscripten, no `new Function`, no `eval`. The browser test
   suite runs under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'` with no
   `'unsafe-eval'`, which would fail if any glue needed it. That CSP test runs in Chromium, Firefox

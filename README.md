@@ -40,7 +40,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 ## Why
 
 - **One `.wasm` per codec, loaded on demand** — import `/jpeg` and you never download the AVIF encoder.
-- **Pure Rust** — memory-safe, no `unsafe` in the workspace crates, no Emscripten `new Function`.
+- **Pure Rust** — memory-safe; the only `unsafe` is a handful of documented SIMD128 load/store blocks (each with a `// SAFETY:` comment), and no Emscripten `new Function`.
 - **CSP-friendly** — needs only `'wasm-unsafe-eval'`, never `'unsafe-eval'`.
 - **0 runtime dependencies** — the WASM is bundled in the package (the one vendored crate, exoquant, is compiled into `/quantize`).
 - **Runs everywhere** — Browser, Web Worker, Node ≥ 18, Deno, Bun, Cloudflare Workers.
@@ -58,7 +58,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 | --- | --- | --- | --- |
 | AVIF encode | ✗ (no AVIF encoder in canvas) | ✅ (prebuilt Emscripten/libavif) | ✅ pure Rust `ravif` |
 | JPEG control | quality only | ✅ mozjpeg (progressive, chroma) | ✅ progressive, 4:4:4 / 4:2:0, optimized Huffman |
-| PNG control | default browser encoder | ✅ oxipng (C + Emscripten) | ✅ pure Rust (SIMD adaptive filters, streaming `flate2`+`zlib-rs` level 1, `sirocco` level 0, `zopfli` 2–6, lossless reductions) |
+| PNG control | default browser encoder | ✅ oxipng (C + Emscripten) | ✅ pure Rust (SIMD adaptive filters, streaming `flate2`+`zlib-rs` level 1, RGBA borrows the input buffer, `sirocco` level 0, `zopfli` 2–6, lossless reductions) |
 | Lossy PNG (8-bit palette) | ✗ | ✗ (`@jsquash/png` is lossless only) | ✅ exoquant K-Means + LUT remap + indexed PNG (1/2/4/8-bit, `PLTE`/`tRNS`, alpha-aware) |
 | Resize | browser-dependent `drawImage` | ✅ prebuilt WASM | ✅ Lanczos3 / Mitchell / Bilinear + linear light, SIMD128 |
 | Chained transforms (resize → quantize → encode) | manual canvas passes | manual jsquash calls | ✅ `fromRgba().pipe().encode()` on one RGBA buffer |
@@ -83,14 +83,14 @@ change over time; ours are reproduced by `npm run check:size`.
 | `/avif`     |   978.0 kB |      270.8 kB | 650 kB | ok     |
 | `/png`      |   246.7 kB |       99.0 kB | 140 kB | ok     |
 | `/jpeg`     |    46.8 kB |       18.4 kB |  95 kB | ok     |
-| `/resize`   |    69.5 kB |       25.5 kB | 110 kB | ok     |
+| `/resize`   |    69.9 kB |       25.4 kB | 110 kB | ok     |
 | `/quantize` |    74.5 kB |       24.9 kB |  65 kB | ok     |
 | `/ops`      |   250.7 kB |       98.1 kB | 170 kB | ok     |
-| `/svg`      |   753.8 kB |      248.3 kB | 460 kB | ok     |
+| `/svg`      |   761.8 kB |      247.9 kB | 460 kB | ok     |
 | `/webgpu`   | — (pure TS + WGSL strings) | 7.8 kB | 10 kB | ok     |
 
 Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after
-`wasm-opt` (Rust stable, workspace `opt-level="z"` + LTO + `panic="abort"`; per-module binaryen level: `-O3` for `/avif` and `/ops`, `-Oz` for the rest); a CI step fails on overrun.
+`wasm-opt` (Rust stable, workspace `opt-level="z"` + LTO + `panic="abort"`; per-module binaryen level: `-O3` for `/avif`, `/ops` and `/svg`, `-Oz` for the rest); a CI step fails on overrun.
 Budgets live in `scripts/check-size.mjs`. `/pipeline` ships **no WASM** at all (pure TypeScript,
 ~10 kB unminified); `/webgpu` likewise ships no WASM and is brotli-budgeted at 10 kB (TS +
 WGSL strings).
@@ -438,9 +438,12 @@ Each call also accepts `wasm` and `glueUrl` to override where the WASM comes fro
 color-type reduction (RGBA → RGB / Gray+Alpha / Gray when possible), adaptive row filters
 (None/Sub/Up/Avg/Paeth — Sub/Up/Avg and the min-abs scoring run 16 bytes at a time on wasm32
 SIMD128; Paeth runs in two 8-lane i16 halves with mask select; the min-abs score is computed
-inside the filter pass without re-reading the row), and only writes `IHDR`/`sRGB`/`IDAT`/`IEND`. Palette mode loads the
+inside the filter pass without re-reading the row), and only writes `IHDR`/`sRGB`/`IDAT`/`IEND`. Level 1 streams each filtered row straight into
+`flate2` + `zlib-rs` (no full filtered image in memory). Palette mode loads the
 `/quantize` module on demand, quantizes, then writes the indexed PNG (`IHDR`, `sRGB`, `PLTE`,
 `tRNS` if alpha, `IDAT`, `IEND`) — no intermediate file and no extra copy of the pixel buffer.
+RGBA output borrows the caller's input buffer (`Cow::Borrowed`) instead of cloning it, and
+level 1 filters + deflates one row at a time into `flate2`/`zlib-rs`.
 
 ### `encodePngIndexed(image, options?) → Promise<Uint8Array>`
 
@@ -514,7 +517,10 @@ Optimized Huffman tables are always on; width and height must fit in `u16` (≤ 
 | `wasm`, `glueUrl` | bundled | Override WASM source |
 
 Alpha is premultiplied during resampling in both pipelines. The sRGB path is `fast_image_resize`
-SIMD128 (`only_u8x4`); linear light is a separable f32 convolution in `crates/resize/src/linear.rs`.
+SIMD128 (`only_u8x4`); linear light is a separable f32 convolution in `crates/resize/src/linear.rs`
+that streams source rows on demand through a small ring buffer of vertically-needed taps — no
+full f32 planes, so 1080p half-size peaks at 11.9 MB of WASM memory and runs faster than the
+sRGB path (16.2 vs 22.6 ms), with output bit-identical to the former two-plane version.
 
 ### `createCodecs()` — lazy registry
 
@@ -623,48 +629,50 @@ texture and a flat card. Full table + machine details:
 
 | Image | Operation | Median | Output | Peak Wasm (1080p) |
 | ----- | --------- | -----: | -----: | ----------------: |
-| 1280×720 | avif q50 s6 | 3378.1 ms | 76.7 kB | — |
-| 1280×720 | avif q50 s8 | 3484.3 ms | 76.7 kB | — |
-| 1280×720 | avif q50 s10 | 1369.8 ms | 86.9 kB | — |
-| 1280×720 | png level 1 (zlib-rs stream) | 72.5 ms | 1704.6 kB | — |
-| 1280×720 | png level 2 (zopfli 3) | 6225.2 ms | 1590.9 kB | — |
-| 1280×720 | quantize 256 (floyd) | 74.1 ms | 901.0 kB palette+indices | — |
-| 1280×720 | png indexed q256 (level 1) | 19.8 ms | 502.8 kB | — |
-| 1280×720 | png lossy colors=256 (level 1) | 94.6 ms | 502.8 kB | — |
-| 1280×720 | ops blur sigma 4 | 28.5 ms | 3.52 MB rgba | — |
-| 1280×720 | ops sharpen sigma 1 amount 1 | 20.0 ms | 3.52 MB rgba | — |
-| 1280×720 | svg rasterize (original size) | 39.1 ms | 3.52 MB rgba | — |
-| 1280×720 | jpeg q75 prog 4:4:4 | 22.6 ms | 199.8 kB | — |
-| 1280×720 | jpeg q75 prog 4:2:0 | 15.6 ms | 185.1 kB | — |
+| 1280×720 | avif q50 s6 | 3360.8 ms | 76.7 kB | — |
+| 1280×720 | avif q50 s8 | 3372.5 ms | 76.7 kB | — |
+| 1280×720 | avif q50 s10 | 1428.3 ms | 86.9 kB | — |
+| 1280×720 | png level 1 (zlib-rs stream) | 66.3 ms | 1704.6 kB | — |
+| 1280×720 | png level 2 (zopfli 3) | 5733.6 ms | 1590.9 kB | — |
+| 1280×720 | quantize 256 (floyd) | 75.1 ms | 901.0 kB palette+indices | — |
+| 1280×720 | png indexed q256 (level 1) | 20.4 ms | 502.8 kB | — |
+| 1280×720 | png lossy colors=256 (level 1) | 96.3 ms | 502.8 kB | — |
+| 1280×720 | ops blur sigma 4 | 32.4 ms | 3.52 MB rgba | — |
+| 1280×720 | ops sharpen sigma 1 amount 1 | 21.0 ms | 3.52 MB rgba | — |
+| 1280×720 | svg rasterize (original size) | 36.4 ms | 3.52 MB rgba | — |
+| 1280×720 | jpeg q75 prog 4:4:4 | 21.1 ms | 199.8 kB | — |
+| 1280×720 | jpeg q75 prog 4:2:0 | 15.3 ms | 185.1 kB | — |
 | 1280×720 | resize lanczos3 (half) | 9.7 ms | 0.88 MB rgba | — |
-| 1280×720 | resize lanczos3 (half, linear light) | 11.8 ms | 0.88 MB rgba | — |
-| 1920×1080 | avif q50 s6 | 7650.8 ms | 174.2 kB | 78.8 MB |
-| 1920×1080 | avif q50 s8 | 6971.2 ms | 174.2 kB | 78.8 MB |
-| 1920×1080 | avif q50 s10 | 3022.6 ms | 195.2 kB | 78.8 MB |
-| 1920×1080 | png level 1 (zlib-rs stream) | 146.1 ms | 3743.1 kB | 33.9 MB |
-| 1920×1080 | png level 2 (zopfli 3) | 12885.0 ms | 3502.6 kB | 154.0 MB |
-| 1920×1080 | quantize 256 (floyd) | 117.5 ms | 2026.0 kB palette+indices | 15.7 MB |
-| 1920×1080 | png indexed q256 (level 1) | 45.7 ms | 1175.6 kB | 29.3 MB |
-| 1920×1080 | png lossy colors=256 (level 1) | 155.1 ms | 1175.6 kB | 29.3 MB |
-| 1920×1080 | ops blur sigma 4 | 65.2 ms | 7.91 MB rgba | 51.0 MB |
-| 1920×1080 | ops sharpen sigma 1 amount 1 | 47.9 ms | 7.91 MB rgba | 51.0 MB |
-| 1920×1080 | svg rasterize (original size) | 84.2 ms | 7.91 MB rgba | 17.9 MB |
-| 1920×1080 | jpeg q75 prog 4:4:4 | 49.9 ms | 445.4 kB | 28.3 MB |
-| 1920×1080 | jpeg q75 prog 4:2:0 | 34.5 ms | 412.9 kB | 28.3 MB |
-| 1920×1080 | resize lanczos3 (half) | 21.6 ms | 1.98 MB rgba | 24.2 MB |
-| 1920×1080 | resize lanczos3 (half, linear light) | 27.0 ms | 1.98 MB rgba | 59.3 MB |
+| 1280×720 | resize lanczos3 (half, linear light) | 7.6 ms | 0.88 MB rgba | — |
+| 1920×1080 | avif q50 s6 | 7493.4 ms | 174.2 kB | 78.8 MB |
+| 1920×1080 | avif q50 s8 | 6833.4 ms | 174.2 kB | 78.8 MB |
+| 1920×1080 | avif q50 s10 | 3045.3 ms | 195.2 kB | 78.8 MB |
+| 1920×1080 | png level 1 (zlib-rs stream) | 144.5 ms | 3743.1 kB | 25.6 MB |
+| 1920×1080 | png level 2 (zopfli 3) | 12865.1 ms | 3502.6 kB | 145.7 MB |
+| 1920×1080 | quantize 256 (floyd) | 115.7 ms | 2026.0 kB palette+indices | 15.7 MB |
+| 1920×1080 | png indexed q256 (level 1) | 44.0 ms | 1175.6 kB | 29.3 MB |
+| 1920×1080 | png lossy colors=256 (level 1) | 153.7 ms | 1175.6 kB | 29.3 MB |
+| 1920×1080 | ops blur sigma 4 | 64.2 ms | 7.91 MB rgba | 51.0 MB |
+| 1920×1080 | ops sharpen sigma 1 amount 1 | 44.3 ms | 7.91 MB rgba | 51.0 MB |
+| 1920×1080 | svg rasterize (original size) | 81.9 ms | 7.91 MB rgba | 17.9 MB |
+| 1920×1080 | jpeg q75 prog 4:4:4 | 47.7 ms | 445.4 kB | 28.3 MB |
+| 1920×1080 | jpeg q75 prog 4:2:0 | 34.3 ms | 412.9 kB | 28.3 MB |
+| 1920×1080 | resize lanczos3 (half) | 22.6 ms | 1.98 MB rgba | 24.2 MB |
+| 1920×1080 | resize lanczos3 (half, linear light) | 16.2 ms | 1.98 MB rgba | 11.9 MB |
 
 Practical notes: AVIF is the slow codec (speed 10 ≈ 2.5× faster than speed 6 for ~12% larger
-output); PNG default (`level: 1`, streaming `flate2`+`zlib-rs`) is ~88× faster than zopfli
-`level: 2` for ~6.8% larger output and 146 ms at 1080p; lossy PNG at 1080p is **1.18 MB vs
-3.74 MB** lossless (0.31×); `encodePngIndexed` is 46 ms and `quantize` (4-iteration K-Means +
-SIMD128 LUT remap) is 118 ms — run it in a Worker for interactive pages; `blur` σ4 is 65 ms at
-1080p (radius 12, premultiplied f32 plane, SIMD f32x4 taps + SIMD `finish_row`) and `sharpen`
-σ1 48 ms; `blur` at σ ≥ 8 is O(1) in radius (three sliding-window box passes); `rasterizeSvg`
-at 1080p is 84 ms including parsing on every call — cache the pixels if you rasterize the same
-SVG repeatedly; linear-light resize (27 ms) is close to the SIMD sRGB path (22 ms). Peak WASM
-memory at 1080p is 78.8 MB for AVIF, 33.9 MB for PNG level 1, 15.7 MB for quantize, 51.0 MB
-for ops blur/sharpen and 59.3 MB for linear-light resize — the full table is in `BENCHMARKS.md`.
+output; opaque images automatically skip the alpha plane and peak ~6 MB lower); PNG default
+(`level: 1`, streaming `flate2`+`zlib-rs` + RGBA borrow) is ~89× faster than zopfli `level: 2` for
+~6.8% larger output and 145 ms at 1080p; lossy PNG at 1080p is **1.18 MB vs 3.74 MB** lossless
+(0.31×); `encodePngIndexed` is 44 ms and `quantize` (4-iteration K-Means + SIMD128 LUT remap) is
+116 ms — run it in a Worker for interactive pages; `blur` σ4 is 64 ms at 1080p (radius 12,
+premultiplied f32 plane, SIMD f32x4 taps + SIMD `finish_row`) and `sharpen` σ1 44 ms; `blur` at
+σ ≥ 8 is O(1) in radius (three sliding-window box passes); `rasterizeSvg` at 1080p is 82 ms
+including parsing on every call — cache the pixels if you rasterize the same SVG repeatedly;
+linear-light resize is now **faster** than sRGB resize at 1080p half-size (16.2 vs 22.6 ms) and
+uses a row ring buffer. Peak WASM memory at 1080p is 78.8 MB for AVIF (72.7 MB when opaque),
+25.6 MB for PNG level 1, 15.7 MB for quantize, 51.0 MB for ops blur/sharpen and 11.9 MB for
+linear-light resize — the full table is in `BENCHMARKS.md`.
 
 ## CSP and bundlers
 
@@ -719,14 +727,17 @@ buffer or an oversized image never reaches an allocator.
 await encodePng(image, { maxPixels: 4096 * 4096 }); // CodecError: TOO_MANY_PIXELS
 ```
 
-The linear-light resize path and the `ops` Gaussian plane keep ~16 bytes of f32 scratch per
-source pixel in addition to the input/output image (blur at σ ≥ 8 uses two planes) — pick
-`maxPixels` accordingly on memory-constrained runtimes. The quantizer's fixed histogram grid
+The `ops` Gaussian plane keeps ~16 bytes of f32 scratch per source pixel in addition to the
+input/output image (blur at σ ≥ 8 uses two planes) — pick `maxPixels` accordingly on
+memory-constrained runtimes. Linear-light resize no longer allocates full f32 planes: it
+streams source rows through a ring buffer of vertical taps, so 1080p half-size peaks at
+11.9 MB instead of 59.3 MB. The quantizer's fixed histogram grid
 costs ~0.5 MB (opaque) or ~1.3 MB (alpha) up to 16M pixels, its nearest-colour table 32 kB (32³)
 or 64 kB (16⁴) and the Floyd–Steinberg error buffers two rows of 12 bytes per pixel — no
-per-pixel colour map. PNG level 1 streams filtered rows straight into the deflater, so it no
-longer holds the filtered image (≈8.3 MB at 1080p): measured peak WASM memory 42.5 → 34.1 MB.
-`BENCHMARKS.md` records the peak `memory.buffer.byteLength` for every 1080p case.
+per-pixel colour map. PNG level 1 streams filtered rows straight into the deflater (no filtered
+image in memory, ≈8.3 MB at 1080p) and borrows the caller's RGBA buffer instead of cloning it:
+measured peak WASM memory 42.5 → 33.9 → 25.6 MB. `BENCHMARKS.md` records the peak
+`memory.buffer.byteLength` for every 1080p case.
 
 ## Dependencies and licenses
 
@@ -822,6 +833,7 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | 3.1 | v0.4.0 | Performance + resource pass: binned-histogram / LUT quantizer, SIMD128 blur/sharpen on one f32 plane, SIMD128 PNG filters + `sirocco` deflate — **done** |
 | 3.2 | v0.5.0 | Optional WebGPU accelerator (`/webgpu`: `probeWebGpu`, `createWebGpuAccelerator`, WGSL compute shaders, GPU-resident pipeline runs, auto-fallback to WASM) — **done** |
 | 3.3 | v0.6.0 | Performance pass 2: `wasm-opt -O3` for avif/ops, PNG level 1 streaming `flate2`+`zlib-rs`, SIMD128 quantize LUT / Floyd register diffusion, SIMD128 ops `finish_row` + composite, peak-WASM-memory benchmarks — **done** |
+| 3.4 | v0.6.1 | Memory + free-wins pass: linear-light resize row ring-buffer (peak 59.3 → 11.9 MB, −40% time), PNG RGBA borrow (peak 33.9 → 25.6 MB), `svg` `wasm-opt -O3`, AVIF opaque path verified already automatic in ravif — **done** |
 | 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
 
 ## License

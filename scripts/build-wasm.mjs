@@ -28,14 +28,16 @@ const skipOpt = process.env.SKIP_WASM_OPT === '1';
 const JUNK = new Set(['.gitignore', 'package.json', 'README.md', 'LICENSE', '.npmignore']);
 
 /**
- * Per-module binaryen optimization level (measured in v0.6.0, brotli budget
- * unchanged):
+ * Per-module binaryen optimization level (measured, brotli budget unchanged):
  *  * `avif` — `-O3`: rav1e's hot loops gain ~20% over `-Oz` (+3 kB brotli)
  *  * `ops`  — `-O3`: sharpen ~10% faster, blur ~5% (+0 kB brotli)
- *  * `png` / `quantize` / `jpeg` / `resize` / `svg` — `-Oz` is equal or faster
- *    (quantize `-O3` is ~2× slower; PNG `-O3` is ~4% slower).
+ *  * `svg`  — `-O3` (v0.6.1 sweep): rasterize 98.7 → 90.4 ms at 1080p and
+ *    0.4 kB smaller brotli than `-Oz`; `-O2` was equal to `-O3` on speed.
+ *  * `png` / `quantize` / `jpeg` / `resize` — `-Oz` is equal or faster
+ *    (quantize `-O3` is ~2× slower; PNG `-O3` is ~4% slower; `jpeg` `-O3`
+ *    ~4% slower; `resize` within ±1% noise).
  */
-const WASM_OPT_LEVEL = { avif: '-O3', ops: '-O3' };
+const WASM_OPT_LEVEL = { avif: '-O3', ops: '-O3', svg: '-O3' };
 
 function hasBinary(name) {
   try {

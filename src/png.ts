@@ -39,8 +39,9 @@ export const PNG_MIME_TYPE = 'image/png';
 
 /** Defaults applied when an option is omitted. */
 export const PNG_DEFAULTS = {
-  // Level 1 = sirocco level 6: fast (well under 250 ms for 1080p) and within
-  // ~6-7% of zopfli. Levels 2..6 opt into zopfli (seconds to ~12 s for 1080p).
+  // Level 1 = adaptive filter streamed row-by-row into flate2 + zlib-rs level 3
+  // (fast, ~150 ms for 1080p) and within ~7% of zopfli. Levels 2..6 opt into
+  // zopfli (seconds to ~12 s for 1080p).
   level: 1,
   maxPixels: DEFAULT_MAX_PIXELS,
 } as const satisfies { level: number; maxPixels: number };
