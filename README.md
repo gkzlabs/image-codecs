@@ -81,9 +81,9 @@ change over time; ours are reproduced by `npm run check:size`.
 | Subpath     | WASM (raw) | WASM (brotli) | Budget | Status |
 | ----------- | ---------: | ------------: | -----: | ------ |
 | `/avif`     |   957.1 kB |      266.8 kB | 650 kB | ok     |
-| `/png`      |   180.9 kB |       74.6 kB | 140 kB | ok     |
-| `/jpeg`     |    46.8 kB |       18.4 kB |  95 kB | ok     |
-| `/resize`   |    69.5 kB |       25.5 kB | 110 kB | ok     |
+| `/png`      |   180.9 kB |       74.7 kB | 140 kB | ok     |
+| `/jpeg`     |    46.8 kB |       18.2 kB |  95 kB | ok     |
+| `/resize`   |    69.7 kB |       25.5 kB | 110 kB | ok     |
 | `/quantize` |    73.7 kB |       24.7 kB |  65 kB | ok     |
 | `/ops`      |   271.0 kB |      106.3 kB | 170 kB | ok     |
 | `/svg`      |   753.8 kB |      248.3 kB | 460 kB | ok     |
