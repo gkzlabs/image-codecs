@@ -37,14 +37,14 @@ integration.
 - `pipeline.pipe()` accepts the ops step names; ops whose options are optional (`trim`, `flip`, `sharpen`, `grayscale`) default to `{}`, while `crop`/`rotate`/`blur`/`composite`/`icc` still require an options object.
 - `CodecEncoder` stays `CodecEncoder<TOptions, TImage>`; no signature changes to existing codecs.
 
-### Measured sizes (local, macOS arm64 — CI re-measures)
+### Measured sizes (CI runner `ubuntu-latest`, 2026-12-26)
 
 | Artifact | wasm kB | brotli kB | Budget |
 | -------- | ------: | --------: | -----: |
-| `ops_bg.wasm` | 266.4 | 104.6 | 170 |
-| `svg_bg.wasm` | 753.6 | 248.3 | 460 |
+| `ops_bg.wasm` | 266.3 | 104.6 | 170 |
+| `svg_bg.wasm` | 753.8 | 248.3 | 460 |
 
-Unchanged by this release: `avif` 957.0 / 267.6, `png` 154.5 / 67.3, `jpeg` 46.7 / 18.2, `resize` 68.5 / 25.0, `quantize` 78.0 / 26.8 (rotated by a few tenths across local runs). npm pack: **40 files, 993 kB tarball, 2.6 MB unpacked** (was 32 files / 541 kB / 1.5 MB in 0.2.0).
+Also rebuilt on CI: `avif` 957.1 / 266.8, `png` 154.7 / 67.2, `jpeg` 46.8 / 18.2, `resize` 68.8 / 25.1, `quantize` 78.3 / 26.9 (local macOS numbers within ±0.5 kB). npm pack: **40 files, 993 kB tarball, 2.6 MB unpacked** (was 32 files / 541 kB / 1.5 MB in 0.2.0).
 
 ### Notes
 
