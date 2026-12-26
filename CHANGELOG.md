@@ -23,7 +23,7 @@ the new steps.
 - Indexed PNG inputs: `{ indices, palette, width, height }` accepted by `encodePng()`, validations map to `BUFFER_LENGTH_MISMATCH` / `UNSUPPORTED_OPTION`.
 - Tests: 46 Rust unit tests in the workspace crates — quantize quality/transparency/overflow/determinism, indexed PNG bit depths/`tRNS`/errors (the vendored exoquant adds its own 1 unit + 12 doc tests, so `cargo test --workspace` reports 59) — plus 67 Node tests (quantizer, indexed PNG, palette mode, pipeline, worker-style descriptor drive, security guardrails for quantize + indexed PNG), and 9 Playwright browser tests (lossy PNG is clearly smaller than 32-bit PNG, tRNS transparency through the browser decoder, pipeline resize → quantize → encode) in Chromium, Firefox and WebKit.
 - Benchmarks: quantize, indexed PNG and end-to-end `encodePng({ colors: 256 })` rows in `BENCHMARKS.md` / README.
-- Size budget gate: `quantize ≤ 65 kB` brotli (measured 26.8 kB local).
+- Size budget gate: `quantize ≤ 65 kB` brotli (measured 26.8 kB on the CI runner).
 - Package exports `./quantize` and `./pipeline` (ESM + `.d.ts`), keywords `quantize`, `palette`, `pngquant`, `pipeline`.
 
 ### Changed
@@ -33,15 +33,15 @@ the new steps.
 - Quantizer output is deterministic (vendored exoquant patch) and snaps fully-opaque images to `a = 255` so they never get a stray `tRNS`.
 - CI runs the same gates; `cargo deny check` covers the vendored exoquant (MIT, path dependency).
 
-### Measured sizes (brotli q11, local build — CI re-measures)
+### Measured sizes (brotli q11, GitHub Actions ubuntu runner)
 
 | codec    | wasm     | brotli  | budget  |
 | -------- | -------: | ------: | ------: |
-| avif     | 957.0 kB | 267.6 kB | 650 kB |
-| png      | 154.5 kB |  67.3 kB | 140 kB |
-| jpeg     |  46.7 kB |  18.2 kB |  95 kB |
-| resize   |  68.5 kB |  25.0 kB | 110 kB |
-| quantize |  78.0 kB |  26.8 kB |  65 kB |
+| avif     | 957.0 kB | 267.1 kB | 650 kB |
+| png      | 154.7 kB |  67.4 kB | 140 kB |
+| jpeg     |  46.8 kB |  18.3 kB |  95 kB |
+| resize   |  68.7 kB |  25.1 kB | 110 kB |
+| quantize |  78.1 kB |  26.8 kB |  65 kB |
 
 ### Notes
 

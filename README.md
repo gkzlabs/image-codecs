@@ -67,15 +67,16 @@ change over time; ours are reproduced by `npm run check:size`.
 
 | Subpath     | WASM (raw) | WASM (brotli) | Budget | Status |
 | ----------- | ---------: | ------------: | -----: | ------ |
-| `/avif`     |   957.0 kB |      267.6 kB | 650 kB | ok     |
-| `/png`      |   154.5 kB |       67.3 kB | 140 kB | ok     |
-| `/jpeg`     |    46.7 kB |       18.2 kB |  95 kB | ok     |
-| `/resize`   |    68.5 kB |       25.0 kB | 110 kB | ok     |
-| `/quantize` |    78.0 kB |       26.8 kB |  65 kB | ok     |
+| `/avif`     |   957.0 kB |      267.1 kB | 650 kB | ok     |
+| `/png`      |   154.7 kB |       67.4 kB | 140 kB | ok     |
+| `/jpeg`     |    46.8 kB |       18.3 kB |  95 kB | ok     |
+| `/resize`   |    68.7 kB |       25.1 kB | 110 kB | ok     |
+| `/quantize` |    78.1 kB |       26.8 kB |  65 kB | ok     |
 
-Measured locally with `npm run check:size` after `wasm-opt -Oz` (Rust stable, `opt-level="z"` + LTO
-+ `panic="abort"`); CI re-measures on `ubuntu-latest` and fails on overrun. Budgets live in
-`scripts/check-size.mjs`. `/pipeline` ships **no WASM** at all (pure TypeScript, ~8 kB unminified).
+Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after
+`wasm-opt -Oz` (Rust stable, `opt-level="z"` + LTO + `panic="abort"`); a CI step fails on overrun.
+Budgets live in `scripts/check-size.mjs`. `/pipeline` ships **no WASM** at all (pure TypeScript,
+~8 kB unminified).
 
 ## Install
 
