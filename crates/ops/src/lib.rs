@@ -270,26 +270,87 @@ pub fn composite_rgba_native(
             }
             let s = (oy * ow + ox) * 4;
             let d = (dy as usize * bw + dx as usize) * 4;
-            let sa = overlay[s + 3] as f32 / 255.0 * opacity;
-            if sa <= 0.0 {
-                continue;
-            }
-            let da = base[d + 3] as f32 / 255.0;
-            let out_a = sa + da * (1.0 - sa);
-            if out_a <= 0.0 {
-                out[d..d + 4].copy_from_slice(&[0, 0, 0, 0]);
-                continue;
-            }
-            for c in 0..3 {
-                let src = overlay[s + c] as f32;
-                let dst = base[d + c] as f32;
-                let v = (src * sa + dst * da * (1.0 - sa)) / out_a;
-                out[d + c] = to_u8(v);
-            }
-            out[d + 3] = to_u8(out_a * 255.0);
+            blend_pixel(base, overlay, s, d, &mut out, opacity);
         }
     }
     Ok(out)
+}
+
+/// Blend one straight-RGBA overlay pixel onto `out` (source-over, rounded).
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+fn blend_pixel(base: &[u8], overlay: &[u8], s: usize, d: usize, out: &mut [u8], opacity: f32) {
+    let sa = overlay[s + 3] as f32 / 255.0 * opacity;
+    if sa <= 0.0 {
+        return;
+    }
+    let da = base[d + 3] as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        out[d..d + 4].copy_from_slice(&[0, 0, 0, 0]);
+        return;
+    }
+    for c in 0..3 {
+        let src = overlay[s + c] as f32;
+        let dst = base[d + c] as f32;
+        let v = (src * sa + dst * da * (1.0 - sa)) / out_a;
+        out[d + c] = to_u8(v);
+    }
+    out[d + 3] = to_u8(out_a * 255.0);
+}
+
+/// Round + clamp four f32 lanes to four bytes (`to_u8` per lane, vectorised).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn pack_u8x4(v: v128) -> [u8; 4] {
+    let c = f32x4_min(f32x4_max(v, f32x4_splat(0.0)), f32x4_splat(255.0));
+    let r = i32x4_trunc_sat_f32x4(f32x4_add(c, f32x4_splat(0.5)));
+    [
+        i32x4_extract_lane::<0>(r) as u8,
+        i32x4_extract_lane::<1>(r) as u8,
+        i32x4_extract_lane::<2>(r) as u8,
+        i32x4_extract_lane::<3>(r) as u8,
+    ]
+}
+
+/// SIMD source-over: the three colour channels run as one `f32x4` divide with
+/// the exact scalar operation order (`(src·sa + (dst·da)·(1−sa)) / out_a`).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn blend_pixel(base: &[u8], overlay: &[u8], s: usize, d: usize, out: &mut [u8], opacity: f32) {
+    let sa = overlay[s + 3] as f32 / 255.0 * opacity;
+    if sa <= 0.0 {
+        return;
+    }
+    let da = base[d + 3] as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        out[d..d + 4].copy_from_slice(&[0, 0, 0, 0]);
+        return;
+    }
+    let src = [
+        overlay[s] as f32,
+        overlay[s + 1] as f32,
+        overlay[s + 2] as f32,
+        0.0,
+    ];
+    let dst = [base[d] as f32, base[d + 1] as f32, base[d + 2] as f32, 0.0];
+    // SAFETY: both arrays are 16-byte f32x4 values on the stack.
+    let (sv, dv) = unsafe {
+        (
+            v128_load(src.as_ptr() as *const v128),
+            v128_load(dst.as_ptr() as *const v128),
+        )
+    };
+    let t1 = f32x4_mul(sv, f32x4_splat(sa));
+    let t2 = f32x4_mul(dv, f32x4_splat(da));
+    let t3 = f32x4_mul(t2, f32x4_splat(1.0 - sa));
+    let v = f32x4_div(f32x4_add(t1, t3), f32x4_splat(out_a));
+    let bytes = pack_u8x4(v);
+    out[d] = bytes[0];
+    out[d + 1] = bytes[1];
+    out[d + 2] = bytes[2];
+    out[d + 3] = to_u8(out_a * 255.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +376,10 @@ fn premul_px(px: &[u8]) -> [f32; 4] {
 /// Premultiplied f32 `[r, g, b, a]` → straight RGBA8 (un-premultiply, round).
 /// Opaque pixels skip the multiply by `255 / a`.
 #[inline]
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    allow(dead_code)
+)]
 fn unpremul_px(p: &[f32]) -> [u8; 4] {
     let a = p[3].clamp(0.0, 255.0);
     if a <= 0.0 {
@@ -448,6 +513,61 @@ pub const BOX_SIGMA_MIN: f32 = 8.0;
 
 /// Finish premultiplied f32 rows → straight RGBA8 (`sharpen` folds the unsharp
 /// mask of the original in). Shared by the Gaussian and box paths.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn finish_row(acc: &[f32], orig: &[u8], dst: &mut [u8], sharpen: Option<f32>) {
+    #[inline]
+    fn unpremul_store(p: v128, d: &mut [u8]) {
+        let a = f32x4_extract_lane::<3>(p).clamp(0.0, 255.0);
+        if a <= 0.0 {
+            d.copy_from_slice(&[0, 0, 0, 0]);
+            return;
+        }
+        if a >= 255.0 {
+            d.copy_from_slice(&pack_u8x4(p));
+            return;
+        }
+        let av = f32x4_splat(a);
+        let c = f32x4_min(f32x4_max(p, f32x4_splat(0.0)), av);
+        let mut bytes = pack_u8x4(f32x4_mul(c, f32x4_splat(255.0 / a)));
+        bytes[3] = (a + 0.5) as u8; // to_u8(a), a in (0, 255)
+        d.copy_from_slice(&bytes);
+    }
+    match sharpen {
+        None => {
+            for (p, d) in acc.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                // SAFETY: p is a 4-float chunk (16 bytes), unaligned load is allowed.
+                let pv = unsafe { v128_load(p.as_ptr() as *const v128) };
+                unpremul_store(pv, d);
+            }
+        }
+        Some(amount) => {
+            for ((p, o), d) in acc
+                .chunks_exact(4)
+                .zip(orig.chunks_exact(4))
+                .zip(dst.chunks_exact_mut(4))
+            {
+                let base = premul_px(o);
+                let a = base[3].clamp(0.0, 255.0);
+                // SAFETY: p and base are 4-float values (16 bytes), unaligned loads allowed.
+                let pv = unsafe { v128_load(p.as_ptr() as *const v128) };
+                let bv = unsafe { v128_load(base.as_ptr() as *const v128) };
+                let m = f32x4_add(bv, f32x4_mul(f32x4_splat(amount), f32x4_sub(bv, pv)));
+                let clamped = f32x4_min(f32x4_max(m, f32x4_splat(0.0)), f32x4_splat(a));
+                if a <= 0.0 {
+                    d.copy_from_slice(&[0, 0, 0, 0]);
+                } else if a >= 255.0 {
+                    d.copy_from_slice(&pack_u8x4(clamped));
+                } else {
+                    let mut bytes = pack_u8x4(f32x4_mul(clamped, f32x4_splat(255.0 / a)));
+                    bytes[3] = (a + 0.5) as u8;
+                    d.copy_from_slice(&bytes);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 fn finish_row(acc: &[f32], orig: &[u8], dst: &mut [u8], sharpen: Option<f32>) {
     match sharpen {
         None => {
@@ -733,6 +853,8 @@ pub fn grayscale_rgba_native(
     validate_rgba(rgba, width, height, max_pixels)
         .map_err(|e| e.to_wire(width, height, max_pixels))?;
     let mut out = rgba.to_vec();
+    // SIMD128 was measured slower here (3.4 ms -> 14.3 ms @1080p): the scalar
+    // loop is already vectorised well by LLVM and needs no byte gather.
     for px in out.chunks_exact_mut(4) {
         let y = to_u8(0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32);
         px[0] = y;

@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
+Performance pass 2 (kept only measured wins; sizes are CI-runner brotli kB, budgets unchanged).
+
+### Changed
+
+- **Build flags** — per-module binaryen level in `scripts/build-wasm.mjs`: `/avif` and `/ops` now ship `wasm-opt -O3`, the rest stay `-Oz`. Measured sweep (`-Oz` / `-O2` / `-O3`): avif 3 977 → 3 166 ms @720p (~20% faster, 261 → 264 kB brotli, budget 650); ops sharpen 71.5 → 63.5 ms, blur ~5% faster; `png` and `quantize` are equal or faster at `-Oz` (quantize `-O3` is ~2× slower, PNG `-O3` ~4% slower), so they keep `-Oz`. Cargo `opt-level = 3` per-package was tested for avif (`[profile.release.package.image-codecs-avif]`) and gave no further gain over `-Oz` + `-O3`, so the workspace profile stays `opt-level = "z"`.
+- **AVIF** — no encoder change (default `speed: 6`, output contract unchanged): the wrapper is a zero-copy `Img` + `Encoder` config so nearly all time is inside `ravif`/`rav1e`; `ravif` already enables `rav1e/wasm` on wasm32, `asm` is x86-only, `threading` needs rayon/threads. The ~20% gain comes from `-O3` above.
+- **Quantize** — 137.5 → ~110–129 ms @1080p (bench), output hash-identical (verified SHA-256 of palette+indices for `none` / `ordered` / `floyd-steinberg` before/after):
+  - SIMD128 LUT builder: 4 palette colours per `i32x4` distance step, lanes scanned in index order so ties and the table are bit-identical to the scalar loop.
+  - Floyd–Steinberg: the 7/16 right-neighbour error stays in registers instead of read-modify-writing `cur[x+1]` three times per pixel.
+  - Palette K-Means: 8 → 4 `optimize_palette` iterations — MAE(256 colours) unchanged at 3.01 (< 4.0 threshold); 4/16-colour MAE moves 21.51→21.53 / 10.95→10.96. `png lossy` output grows ~0.9% (1 165 → 1 176 kB) from the slightly different palette, still twice as fast overall.
+  - Artifact 24.7 → 24.9 kB brotli.
+- **`/ops`** — SIMD128 with byte-for-byte parity kept:
+  - `finish_row` (blur + sharpen un-premultiply / unsharp combine) runs four channels per `f32x4` with the same clamp/round sequence as the scalar code: sharpen σ1 70.7 → ~46 ms @1080p (−34%), blur σ4 78.6 → ~63–65 ms (−17%).
+  - `composite` blends its 3 colour channels as one `f32x4` divide: full-screen 1080p overlay 14.5 → 11.5 ms (−21%).
+  - `grayscale` SIMD was measured slower (3.4 → 14.3 ms — byte gather costs more than the scalar loop) and reverted; stays scalar.
+  - Kept scalar/dead code out of wasm: artifact 106.3 → 98.1 kB brotli.
+- **`/png`** — level 1 filters and deflates row by row into `flate2` + `zlib-rs` level 3 (pure Rust, Zlib licence) instead of collecting every filtered scanline then calling `sirocco` level 6: 192.5 → ~125–152 ms @1080p (−30%), output 3 743 kB vs 3 787 kB (−1.2%); level 0 stays `sirocco` level 1; indexed PNG keeps the collected `sirocco` path (smaller IDAT). Peak WASM memory @1080p **42.5 → 34.1 MB** (−8.4 MB) because the ~8.3 MB filtered stream is gone. `libdeflate` was explicitly not considered (C sources; repo stays pure Rust / memory-safe). Artifact 74.7 → 98.9 kB brotli (budget 140).
+- **Benchmarks** — `bench/run.mjs` + new `bench/mem-probe.mjs`: every 1080p row now reports **Peak WASM memory** (`memory.buffer.byteLength` high-water mark in a fresh process per case, decimal MB), added as a column in `BENCHMARKS.md`.
+- **Docs** — README dependency table (flate2 / zlib-rs), quantize/PNG/ops notes, size table, roadmap; SECURITY (0.6.x current, new pure-Rust deps, PNG streaming memory); this entry.
+- Tests unchanged in count (71 workspace Rust, 90 Node, 11 + 3 browser per engine); `cargo deny check` passes with the new `flate2` / `zlib-rs` dependencies.
+
 ## [0.5.0] - 2026-12-26
 
 Optional WebGPU accelerator (`@gkzlabs/image-codecs/webgpu`), zero-impact subpath (pure TypeScript + WGSL strings, no WASM, 0 runtime deps, ≤10 kB brotli, CSP-safe). Rust WASM stays the bit-exact deterministic default; the GPU path is opt-in and visually identical (≤ 1 LSB per channel).
@@ -183,7 +206,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.0
 [0.5.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.5.0
 [0.4.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.4.0
 [0.3.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.3.0

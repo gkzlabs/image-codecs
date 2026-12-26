@@ -17,13 +17,18 @@ crate-type = ["cdylib", "rlib"]
 # done in pure Rust: safe chunk stripping (we only ever emit IHDR/sRGB/IDAT/IEND),
 # lossless color-type reduction, adaptive row filters and zopfli deflate.
 [dependencies]
-image-codecs-common = { path = "../common", version = "0.5.0" }
+image-codecs-common = { path = "../common", version = "0.6.0" }
 wasm-bindgen = "0.2.131"
 crc32fast = { version = "1.4", default-features = false }
 # sirocco 0.4 (MIT OR Apache-2.0, pure Rust, rust-version 1.89): fast zlib
 # deflate. Replaces `miniz_oxide` on the default path (level 1): ~3x faster at
 # ~1% larger output. `zopfli` stays for the opt-in max-compression levels 2..=6.
 sirocco = { version = "0.4.2", default-features = false, features = ["alloc"] }
+# flate2 (MIT OR Apache-2.0) with the pure-Rust `zlib-rs` backend (Zlib
+# license) gives a safe streaming `Write` interface: level 1 filters and
+# deflates row by row instead of materialising the whole filtered stream
+# (~8.3 MB at 1080p), and is faster/smaller than sirocco's default level.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 
 [dev-dependencies]

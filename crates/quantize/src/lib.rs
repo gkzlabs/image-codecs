@@ -20,7 +20,7 @@
 //!    entries on photos) with a few thousand to tens of thousands of weighted
 //!    points — the palette optimizer then runs ~10x faster on the same data.
 //! 3. **Palette** — exoquant's variance-splitting quantizer + K-Means
-//!    (`generate_palette` then 8 `optimize_palette` iterations) over the
+//!    (`generate_palette` then 4 `optimize_palette` iterations) over the
 //!    weighted bin means. Deterministic: sorted, counted, no hash iteration.
 //!    Alpha is normalised after K-Means (opaque inputs snap to 255, values
 //!    within one step of 0 or 255 snap to the endpoint).
@@ -285,6 +285,93 @@ fn cell4(r: i32, g: i32, b: i32, a: i32) -> usize {
 /// nearest entry at the cell centre under the weighted fixed-point distance
 /// (RGB 5:5:5 cells = 32 kB for opaque images, RGBA 4:4:4:4 = 64 kB otherwise).
 /// Integer compares only, so the table is identical on every target.
+/// SIMD128 LUT builder: evaluates 4 palette entries per `i32x4` step with the
+/// same integer fixed-point distance and scans the 4 lane distances in index
+/// order, so the table is **bit-identical** to the scalar loop below.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn build_lut_simd(pal: &[[i32; 4]], opaque: bool) -> Vec<u8> {
+    use core::arch::wasm32::*;
+    let bits: i32 = if opaque { 5 } else { 4 };
+    let n_cells = 1usize << (bits * if opaque { 3 } else { 4 });
+    let n = pal.len();
+    let padded = (n + 3) & !3;
+    let mut pr = vec![0i32; padded];
+    let mut pg = vec![0i32; padded];
+    let mut pb = vec![0i32; padded];
+    let mut pa = vec![0i32; padded];
+    for (i, p) in pal.iter().enumerate() {
+        pr[i] = p[0];
+        pg[i] = p[1];
+        pb[i] = p[2];
+        pa[i] = p[3];
+    }
+    let vwr = i32x4_splat(WR);
+    let vwg = i32x4_splat(WG);
+    let vwb = i32x4_splat(WB);
+    let vwa = i32x4_splat(WA);
+    let mut lut = vec![0u8; n_cells];
+    for (idx, slot) in lut.iter_mut().enumerate() {
+        let (rv, gv, bv, av) = if opaque {
+            (
+                (idx & 31) as i32 * 8 + 4,
+                ((idx >> 5) & 31) as i32 * 8 + 4,
+                ((idx >> 10) & 31) as i32 * 8 + 4,
+                255,
+            )
+        } else {
+            (
+                (idx & 15) as i32 * 16 + 8,
+                ((idx >> 4) & 15) as i32 * 16 + 8,
+                ((idx >> 8) & 15) as i32 * 16 + 8,
+                ((idx >> 12) & 15) as i32 * 16 + 8,
+            )
+        };
+        let vr = i32x4_splat(rv);
+        let vg = i32x4_splat(gv);
+        let vb = i32x4_splat(bv);
+        let va = i32x4_splat(av);
+        let mut best = 0usize;
+        let mut best_d = i32::MAX;
+        let mut o = 0;
+        while o < n {
+            // SAFETY: o + 4 <= padded for every o < n (padded is n rounded up
+            // to a multiple of 4); v128 loads allow any alignment.
+            let (dr, dg, db) = unsafe {
+                (
+                    i32x4_sub(vr, v128_load(pr.as_ptr().add(o) as *const v128)),
+                    i32x4_sub(vg, v128_load(pg.as_ptr().add(o) as *const v128)),
+                    i32x4_sub(vb, v128_load(pb.as_ptr().add(o) as *const v128)),
+                )
+            };
+            let mut d = i32x4_add(
+                i32x4_add(
+                    i32x4_mul(vwr, i32x4_mul(dr, dr)),
+                    i32x4_mul(vwg, i32x4_mul(dg, dg)),
+                ),
+                i32x4_mul(vwb, i32x4_mul(db, db)),
+            );
+            if !opaque {
+                // SAFETY: same padded bound as above.
+                let da = unsafe { i32x4_sub(va, v128_load(pa.as_ptr().add(o) as *const v128)) };
+                d = i32x4_add(d, i32x4_mul(vwa, i32x4_mul(da, da)));
+            }
+            let mut lanes = [0i32; 4];
+            // SAFETY: lanes is 4 × i32 (16 bytes); v128_store allows any alignment.
+            unsafe { v128_store(lanes.as_mut_ptr() as *mut v128, d) };
+            for (j, &dj) in lanes.iter().enumerate() {
+                let ci = o + j;
+                if ci < n && dj < best_d {
+                    best_d = dj;
+                    best = ci;
+                }
+            }
+            o += 4;
+        }
+        *slot = best as u8;
+    }
+    lut
+}
+
 fn build_lut(palette: &[Color], opaque: bool) -> Vec<u8> {
     let pal: Vec<[i32; 4]> = palette
         .iter()
@@ -292,6 +379,10 @@ fn build_lut(palette: &[Color], opaque: bool) -> Vec<u8> {
         .collect();
     let bits: i32 = if opaque { 5 } else { 4 };
     let n_cells = 1usize << (bits * if opaque { 3 } else { 4 });
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if palette.len() >= 4 {
+        return build_lut_simd(&pal, opaque);
+    }
     let mut lut = vec![0u8; n_cells];
     for idx in 0..n_cells {
         let (rv, gv, bv, av) = if opaque {
@@ -443,19 +534,25 @@ fn remap_indices(
             let pb: Vec<i32> = palette.iter().map(|c| c.b as i32).collect();
             let mut cur = vec![0i32; width * 3];
             let mut next = vec![0i32; width * 3];
+            let mut pending = [0i32; 3];
             for y in 0..height {
                 let row = y * width;
+                pending = [0, 0, 0];
                 for x in 0..width {
                     let o = (row + x) * 4;
                     let a = if opaque { 255 } else { rgba[o + 3] as i32 };
                     if !opaque && a == 0 {
                         out[row + x] = min_alpha as u8;
+                        pending = [0, 0, 0];
                         continue;
                     }
                     let i = x * 3;
-                    let vr = (rgba[o] as i32) * 16 + cur[i];
-                    let vg = (rgba[o + 1] as i32) * 16 + cur[i + 1];
-                    let vb = (rgba[o + 2] as i32) * 16 + cur[i + 2];
+                    // The 7/16 error for the next pixel lives in registers instead
+                    // of cur[i + 3..]: exact same integer result, 3 fewer
+                    // read-modify-writes per pixel.
+                    let vr = (rgba[o] as i32) * 16 + cur[i] + pending[0];
+                    let vg = (rgba[o + 1] as i32) * 16 + cur[i + 1] + pending[1];
+                    let vb = (rgba[o + 2] as i32) * 16 + cur[i + 2] + pending[2];
                     let r = ((vr + 8) >> 4).clamp(0, 255);
                     let g = ((vg + 8) >> 4).clamp(0, 255);
                     let b = ((vb + 8) >> 4).clamp(0, 255);
@@ -468,12 +565,7 @@ fn remap_indices(
                     let er = vr - (pr[idx] << 4);
                     let eg = vg - (pg[idx] << 4);
                     let eb = vb - (pb[idx] << 4);
-                    if x + 1 < width {
-                        let j = i + 3;
-                        cur[j] += (er * 7) >> 4;
-                        cur[j + 1] += (eg * 7) >> 4;
-                        cur[j + 2] += (eb * 7) >> 4;
-                    }
+                    pending = [(er * 7) >> 4, (eg * 7) >> 4, (eb * 7) >> 4];
                     if x > 0 {
                         let j = i - 3;
                         next[j] += (er * 3) >> 4;
@@ -531,7 +623,7 @@ pub fn quantize_rgba_native(
             if palette.is_empty() {
                 palette = vec![items[0].0];
             }
-            let palette = optimizer::KMeans.optimize_palette(&cs, &palette, &hist, 8);
+            let palette = optimizer::KMeans.optimize_palette(&cs, &palette, &hist, 4);
             let indices = remap_indices(
                 rgba,
                 width as usize,

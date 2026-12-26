@@ -27,6 +27,16 @@ const skipOpt = process.env.SKIP_WASM_OPT === '1';
 
 const JUNK = new Set(['.gitignore', 'package.json', 'README.md', 'LICENSE', '.npmignore']);
 
+/**
+ * Per-module binaryen optimization level (measured in v0.6.0, brotli budget
+ * unchanged):
+ *  * `avif` — `-O3`: rav1e's hot loops gain ~20% over `-Oz` (+3 kB brotli)
+ *  * `ops`  — `-O3`: sharpen ~10% faster, blur ~5% (+0 kB brotli)
+ *  * `png` / `quantize` / `jpeg` / `resize` / `svg` — `-Oz` is equal or faster
+ *    (quantize `-O3` is ~2× slower; PNG `-O3` is ~4% slower).
+ */
+const WASM_OPT_LEVEL = { avif: '-O3', ops: '-O3' };
+
 function hasBinary(name) {
   try {
     execFileSync(name, ['--version'], { stdio: 'ignore' });
@@ -104,7 +114,8 @@ for (const name of crates) {
 
   if (wasmOpt) {
     const tmp = join(outDir, `${name}_bg.opt.wasm`);
-    execFileSync('wasm-opt', ['-Oz', ...WASM_OPT_FEATURES, '--strip-debug', '--strip-producers', raw, '-o', tmp], {
+    const optLevel = WASM_OPT_LEVEL[name] ?? '-Oz';
+    execFileSync('wasm-opt', [optLevel, ...WASM_OPT_FEATURES, '--strip-debug', '--strip-producers', raw, '-o', tmp], {
       cwd: root,
       stdio: 'inherit',
     });

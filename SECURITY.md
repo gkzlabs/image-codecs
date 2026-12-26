@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.5.x   | :white_check_mark: (current) |
-| 0.4.x / 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
+| 0.6.x   | :white_check_mark: (current) |
+| 0.5.x / 0.4.x / 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
 | 0.1.x   | :white_check_mark: critical fixes only |
 
 Pre-1.0: only the latest minor receives security fixes.
@@ -43,7 +43,7 @@ sure the original message arrived.
 - **Memory safety** — all codecs are Rust compiled to `wasm32-unknown-unknown`; the WASM sandbox
   bounds every load/store, so a malformed input cannot read outside the module's linear memory.
   The workspace crates use `unsafe` only for wasm32 SIMD128 vector accesses (`v128_load` /
-  `v128_store` of 16-byte pixel/scanline chunks in `/png` row filters, `/ops` blur/sharpen and `/resize` linear-light resampling),
+  `v128_store` of 16-byte pixel/scanline chunks in `/png` row filters, `/ops` blur/sharpen/`finish_row`/composite, `/resize` linear-light resampling and the `/quantize` LUT builder — every block carries a `// SAFETY:` comment),
   each inside a bounds-checked loop (`i + 16 <= len` / `x + radius < width`) with a SAFETY comment;
   native builds use the scalar fallbacks and compile no `unsafe` at all.
 - **Optional WebGPU accelerator (`/webgpu`)** — pure TypeScript + WGSL source strings, no WASM
@@ -57,6 +57,13 @@ sure the original message arrived.
   `device.destroy()` for a device the accelerator created itself (a shared `device` is never
   destroyed). Software adapters (`isFallbackAdapter` / SwiftShader / llvmpipe) are rejected by
   default; a run is only submitted after its step plan fits the device limits.
+- **Pure-Rust dependencies only** — the PNG level 1 streaming deflater uses `flate2`
+  (MIT OR Apache-2.0) with the pure-Rust `zlib-rs` backend (Zlib licence); no C sources are
+  compiled (`cargo deny check` verifies licences/advisories/bans/sources).
+- **PNG memory** — level 1 filters and deflates one row at a time into `flate2`'s safe
+  `Write` encoder instead of collecting the full filtered stream (≈8.3 MB at 1080p): peak WASM
+  memory drops from 42.5 MB to 34.1 MB in the benchmark. Level 0 (`sirocco`) and the
+  indexed-PNG path keep the collected buffer; levels 2..=6 (`zopfli`) need the full stream.
 - **No dynamic code generation** — no Emscripten, no `new Function`, no `eval`. The browser test
   suite runs under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'` with no
   `'unsafe-eval'`, which would fail if any glue needed it. That CSP test runs in Chromium, Firefox

@@ -13,6 +13,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { execFileSync } from 'node:child_process';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lib = await import(join(root, 'dist', 'index.js'));
@@ -95,6 +96,38 @@ const svgDocument = (w, h) =>
 const coldImage = makeImage(64, 64);
 const results = [];
 
+// --- peak WASM memory (fresh process per 1080p case) ------------------------
+const memCache = new Map();
+function memCaseFor(op) {
+  if (op.startsWith('avif')) return 'avif';
+  if (op.startsWith('png level 1')) return 'png level 1';
+  if (op.startsWith('png level 2')) return 'png level 2';
+  if (op.startsWith('quantize')) return 'quantize 256';
+  if (op.startsWith('png indexed')) return 'png indexed';
+  if (op.startsWith('png lossy')) return 'png lossy';
+  if (op.startsWith('ops blur')) return 'ops blur';
+  if (op.startsWith('ops sharpen')) return 'ops sharpen';
+  if (op.startsWith('svg')) return 'svg';
+  if (op.includes('4:4:4')) return 'jpeg 4:4:4';
+  if (op.includes('4:2:0')) return 'jpeg 4:2:0';
+  if (op.includes('linear light')) return 'resize linear';
+  if (op.startsWith('resize')) return 'resize';
+  return null;
+}
+function wasmMemoryFor(op) {
+  const key = memCaseFor(op);
+  if (!key) return null;
+  if (!memCache.has(key)) {
+    const out = execFileSync(process.execPath, [join(root, 'bench', 'mem-probe.mjs'), key], {
+      encoding: 'utf8',
+    });
+    memCache.set(key, JSON.parse(out.trim().split('\n').pop()).bytes);
+  }
+  return memCache.get(key);
+}
+
+
+
 for (const [label, image] of Object.entries(images)) {
   // Quantized once per image so the indexed-PNG case measures only encoding.
   const quantized = await lib.quantizeRgba(image, { colors: 256, dither: 'floyd-steinberg' });
@@ -118,7 +151,7 @@ for (const [label, image] of Object.entries(images)) {
       runs: 3,
     },
     {
-      op: 'png level 1 (sirocco)',
+      op: 'png level 1 (zlib-rs stream)',
       fn: () => lib.encodePng(image, { level: 1 }),
       warmup: 1,
       runs: 3,
@@ -200,7 +233,9 @@ for (const [label, image] of Object.entries(images)) {
   console.log(`\n${label}`);
   for (const c of cases) {
     const { ms, size } = await measure(c.fn, c.warmup, c.runs);
-    results.push({ label, op: c.op, ms, size });
+    const row = { label, op: c.op, ms, size };
+    if (label === '1920x1080') row.wasmBytes = wasmMemoryFor(c.op);
+    results.push(row);
     const sizeLabel = c.op.startsWith('resize') ? `${(size / 1024).toFixed(0)} kB rgba` : `${(size / 1024).toFixed(1)} kB`;
     console.log(`  ${c.op.padEnd(38)} ${ms.toFixed(1).padStart(8)} ms  ${sizeLabel}`);
   }
@@ -222,8 +257,10 @@ lines.push(`- Image: synthetic photo-like RGBA (gradients + texture + flat card 
 lines.push('- Reported value: median wall time of encode/resize only (WASM already instantiated, one warm-up run)');
 lines.push('- Re-run locally to compare your machine: `npm run build && npm run bench`');
 lines.push('');
-lines.push('| Image | Operation | Median | Output |');
-lines.push('| ----- | --------- | -----: | -----: |');
+lines.push('- Peak WASM memory: `memory.buffer.byteLength` after the op in a fresh 1080p process (high-water mark; includes the module\'s own data/heap, decimal MB), only measured for 1920×1080');
+lines.push('');
+lines.push('| Image | Operation | Median | Output | Peak Wasm (1080p) |');
+lines.push('| ----- | --------- | -----: | -----: | ----------------: |');
 for (const r of results) {
   const sizeLabel =
     r.op.startsWith('resize') || r.op.startsWith('ops ') || r.op.startsWith('svg rasterize')
@@ -231,17 +268,18 @@ for (const r of results) {
       : r.op.startsWith('quantize')
         ? `${(r.size / 1024).toFixed(1)} kB palette+indices`
         : `${(r.size / 1024).toFixed(1)} kB`;
-  lines.push(`| ${r.label} | ${r.op} | ${r.ms.toFixed(1)} ms | ${sizeLabel} |`);
+  const memLabel = r.wasmBytes ? `${(r.wasmBytes / 1e6).toFixed(1)} MB` : '—';
+  lines.push(`| ${r.label} | ${r.op} | ${r.ms.toFixed(1)} ms | ${sizeLabel} | ${memLabel} |`);
 }
 lines.push('');
 lines.push('## Notes');
 lines.push('');
 lines.push('- `avif` speed 1 is much slower and smaller than speed 6/8; use speed 8–10 for interactive previews.');
-lines.push('- `png` default is level 1 (`sirocco` level 6): fast, within a few percent of zopfli. Level 0 uses sirocco level 1, levels 2..6 use zopfli (3/5/8/12/15 iterations) — level 2 is ~30x slower than level 1 at 1080p for ~6-7% smaller output.');
-lines.push('- `quantize` (fixed paged histogram → exoquant K-Means palette → integer lookup-table remap; fixed-point Floyd–Steinberg / ordered / none dither) is deterministic; `dither: "none"` skips error diffusion and compresses better.');
+lines.push('- `png` default is level 1: adaptive filters streamed row-by-row into `flate2` + `zlib-rs` level 3 (no full filtered buffer, ~8.4 MB less peak scratch than collecting every scanline). Level 0 uses sirocco level 1, levels 2..6 use zopfli (3/5/8/12/15 iterations) — level 2 is ~70x slower than level 1 at 1080p for ~7% smaller output.');
+lines.push('- `quantize` (fixed paged histogram → exoquant K-Means palette, 4 iterations → SIMD128-built integer lookup table → fixed-point Floyd–Steinberg / ordered / none dither) is deterministic; `dither: "none"` skips error diffusion and compresses better.');
 lines.push('- `png indexed` encodes already-quantized pixels (1/2/4/8-bit indexed PNG) in milliseconds; `png lossy colors=256` = `quantize` + `png indexed` in one call.');
 lines.push('- `jpeg` progressive + optimized Huffman tables costs a little more CPU than baseline for a smaller file.');
-lines.push('- `ops blur` / `ops sharpen` are separable Gaussian passes on premultiplied alpha (wasm32 SIMD128 f32x4 taps, one f32 plane); sharpen = blur + unsharp combination. Gaussian cost grows linearly with the kernel radius (25 taps at sigma 4); `blur` at sigma >= 8 switches to three sliding-window box passes (O(1) in radius, 3-box vs Gaussian MAE 1.6/255 at the threshold).');
+lines.push('- `avif` ships binaryen `-O3` (rav1e hot loops beat `-Oz` by ~20%) and `ops` `-O3`; other modules stay `-Oz`. `ops blur` / `ops sharpen` are separable Gaussian passes on premultiplied alpha (wasm32 SIMD128 f32x4 taps, one f32 plane; `finish_row` un-premultiplies + unsharp-combines four channels at once with f32x4); sharpen = blur + unsharp combination. Gaussian cost grows linearly with the kernel radius (25 taps at sigma 4); `blur` at sigma >= 8 switches to three sliding-window box passes (O(1) in radius, 3-box vs Gaussian MAE 1.6/255 at the threshold).');
 lines.push('- `svg rasterize` (resvg/usvg 0.51 + tiny-skia, no text feature) includes parsing the SVG string on every call — cache the RGBA result if the same SVG is rasterized repeatedly.');
 lines.push('- `resize` linear light also runs SIMD128 f32x4 separable taps with one f32 row accumulator and table-driven sRGB transfer functions, so it is on par with the default sRGB resize.');
 lines.push('- First call per codec in a process also pays WASM instantiation and is not included in these numbers.');
