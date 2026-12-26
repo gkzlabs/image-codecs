@@ -8,6 +8,8 @@
 
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   DEFAULT_MAX_PIXELS,
   type Uint8RgbaImage,
   type ResizeEncoder,
@@ -20,8 +22,14 @@ import {
 } from './types.js';
 import {
   clampInt,
+  estimateResize,
+  estimateResizeTapBytes,
+  guardDimensions,
+  guardMemoryBudget,
   loadWasmModule,
   normalizeRgba,
+  resolveMaxDimension,
+  resolveMaxMemoryBytes,
   resolveMaxPixels,
   toCodecError,
   type WasmGlue,
@@ -34,6 +42,8 @@ export const RESIZE_DEFAULTS = {
   filter: 'lanczos3',
   linearLight: false,
   maxPixels: DEFAULT_MAX_PIXELS,
+  maxDimension: DEFAULT_MAX_DIMENSION,
+  maxMemoryBytes: DEFAULT_MAX_MEMORY_BYTES,
 } as const;
 
 /** Numeric filter ids understood by the Rust export. */
@@ -53,6 +63,8 @@ export const RESIZE_SIGNATURE = [
   'filter',
   'linearLight',
   'maxPixels',
+  'maxDimension',
+  'maxMemoryBytes',
 ] as const;
 
 const RESIZE_GLUE_URL = new URL('./wasm/resize/resize.js', import.meta.url);
@@ -69,6 +81,8 @@ interface ResizeWasm extends WasmGlue {
     filter: number,
     linearLight: boolean,
     maxPixels: number,
+    maxDimension: number,
+    maxMemoryBytes: number,
   ): Uint8Array;
 }
 
@@ -165,6 +179,18 @@ export async function resizeRgba(
   const filter = filterId(options.filter);
   const linearLight = options.linearLight ?? RESIZE_DEFAULTS.linearLight;
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardDimensions(srcWidth, srcHeight, maxPixels, maxDimension);
+  guardDimensions(dstWidth, dstHeight, maxPixels, maxDimension);
+  const support = filter === 0 ? 3 : filter === 1 ? 2 : 1;
+  const tapBytes = linearLight
+    ? estimateResizeTapBytes(srcWidth, srcHeight, dstWidth, dstHeight, support)
+    : 0;
+  guardMemoryBudget(
+    estimateResize(srcWidth * srcHeight, dstWidth * dstHeight, linearLight, tapBytes),
+    maxMemoryBytes,
+  );
 
   const wasm = await loadResize(options);
   try {
@@ -179,6 +205,8 @@ export async function resizeRgba(
       filter,
       linearLight,
       maxPixels,
+      maxDimension,
+      maxMemoryBytes,
     );
     return { rgba: out, width: dstWidth, height: dstHeight };
   } catch (error) {
@@ -221,6 +249,8 @@ export function lanczos3Codec(
       filter: options.filter ?? 'lanczos3',
       linearLight: options.linearLight ?? RESIZE_DEFAULTS.linearLight,
       maxPixels: resolveMaxPixels(options.maxPixels),
+      maxDimension: resolveMaxDimension(options.maxDimension),
+      maxMemoryBytes: resolveMaxMemoryBytes(options.maxMemoryBytes),
     },
   };
 }

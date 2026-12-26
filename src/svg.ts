@@ -14,6 +14,8 @@
 
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   type RgbaColor,
   type SvgDescriptorOptions,
   type SvgFit,
@@ -25,7 +27,11 @@ import {
   type WasmSource,
 } from './types.js';
 import {
+  estimateSvg,
+  guardOpLimits,
   loadWasmModule,
+  resolveMaxDimension,
+  resolveMaxMemoryBytes,
   resolveMaxPixels,
   toCodecError,
   toUint8Array,
@@ -43,13 +49,24 @@ export const SVG_FIT_IDS: Record<SvgFit, 0 | 1 | 2 | 3> = {
 };
 
 /** Positional argument layout of the `rasterize_svg` WASM export. */
-export const SVG_SIGNATURE = ['svg', 'width', 'height', 'fit', 'background', 'maxPixels'] as const;
+export const SVG_SIGNATURE = [
+  'svg',
+  'width',
+  'height',
+  'fit',
+  'background',
+  'maxPixels',
+  'maxDimension',
+  'maxMemoryBytes',
+] as const;
 
 /** Defaults applied when an option is omitted. */
 export const SVG_DEFAULTS = {
   fitTo: 'contain' as SvgFit,
   background: null as RgbaColor | null,
   maxPixels: 50_000_000,
+  maxDimension: DEFAULT_MAX_DIMENSION,
+  maxMemoryBytes: DEFAULT_MAX_MEMORY_BYTES,
 } as const;
 
 /**
@@ -83,6 +100,8 @@ interface SvgWasm extends WasmGlue {
     fit: number,
     background: Uint8Array,
     maxPixels: number,
+    maxDimension: number,
+    maxMemoryBytes: number,
   ): Uint8Array;
 }
 
@@ -159,12 +178,22 @@ export async function rasterizeSvg(
   const fit = SVG_FIT_IDS[resolveSvgFit({ ...options, width, height })];
   const background = resolveSvgBackground(options.background);
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  // Pre-flight only when the full canvas is known to JS; otherwise the Rust
+  // guard checks the parsed output dimensions before the pixmap is allocated.
+  if (width > 0 && height > 0) {
+    guardOpLimits(
+      width, height, estimateSvg(width * height), maxPixels, maxDimension, maxMemoryBytes,
+    );
+  }
 
   const wasm = await loadSvg(options);
   try {
-    // Pre-allocate guard when the full canvas is already known to JS.
     if (width > 0 && height > 0) wasm.check_dimensions(width, height, maxPixels);
-    const packed = wasm.rasterize_svg(bytes, width, height, fit, background, maxPixels);
+    const packed = wasm.rasterize_svg(
+      bytes, width, height, fit, background, maxPixels, maxDimension, maxMemoryBytes,
+    );
     if (packed.length < 8) {
       throw new CodecError('ENCODE_FAILED', `rasterize_svg returned a ${packed.length}-byte buffer`);
     }
@@ -209,6 +238,8 @@ export function svgCodec(options: SvgCodecOptions = {}): WorkerCodecDescriptor<S
       fit,
       background: resolveSvgBackground(options.background),
       maxPixels: resolveMaxPixels(options.maxPixels),
+      maxDimension: resolveMaxDimension(options.maxDimension),
+      maxMemoryBytes: resolveMaxMemoryBytes(options.maxMemoryBytes),
     },
   };
 }

@@ -53,7 +53,9 @@
 
 use exoquant::optimizer::{self, Optimizer};
 use exoquant::{generate_palette, Color, Histogram, SimpleColorSpace};
-use image_codecs_common::{validate_rgba, CodecError};
+use image_codecs_common::{
+    estimate_quantize, guard_dimensions, guard_memory_budget, validate_rgba, CodecError,
+};
 use wasm_bindgen::prelude::*;
 
 /// Dither ids accepted by `quantize_rgba` (the JS wrapper maps names to these).
@@ -590,6 +592,19 @@ fn remap_indices(
     }
 }
 
+/// Pre-flight limits: per-side cap + peak estimate `px * 10 + 4 MiB`.
+fn guard_quantize_limits(
+    width: u32,
+    height: u32,
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<(), String> {
+    guard_dimensions(width, height, max_pixels, max_dimension)?;
+    let px = (width as u64) * (height as u64);
+    guard_memory_budget(estimate_quantize(px), max_memory_bytes)
+}
+
 /// Quantize RGBA8 pixels to a palette of at most `max_colors` entries.
 ///
 /// * `max_colors` — `0` = 256, otherwise clamped to `2..=256`
@@ -674,6 +689,7 @@ pub fn quantize_rgba_native(
 /// WASM entry point. Errors are `"CODE: message"` strings; success is the
 /// packed buffer documented at the top of this file.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn quantize_rgba(
     rgba: &[u8],
     width: u32,
@@ -681,7 +697,11 @@ pub fn quantize_rgba(
     max_colors: u32,
     dither: u8,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_quantize_limits(width, height, max_pixels, max_dimension, max_memory_bytes)
+        .map_err(|e| JsValue::from_str(&e))?;
     quantize_rgba_native(rgba, width, height, max_colors, dither, max_pixels)
         .map_err(|e| JsValue::from_str(&e))
 }
@@ -1005,5 +1025,15 @@ mod tests {
                 assert!((i as usize) < palette.len());
             }
         }
+    }
+
+    #[test]
+    fn guard_rejects_dimension_cap_and_memory_budget() {
+        let dim = guard_quantize_limits(100_000, 1, DEFAULT_MAX_PIXELS, 0, 0).unwrap_err();
+        assert!(dim.starts_with("INVALID_DIMENSIONS: "), "{dim}");
+        let mem =
+            guard_quantize_limits(2000, 2000, DEFAULT_MAX_PIXELS, 0, 4 * 1024 * 1024).unwrap_err();
+        assert!(mem.starts_with("MEMORY_BUDGET_EXCEEDED: "), "{mem}");
+        assert!(guard_quantize_limits(1920, 1080, DEFAULT_MAX_PIXELS, 0, 0).is_ok());
     }
 }

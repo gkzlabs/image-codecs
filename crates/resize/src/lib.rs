@@ -14,7 +14,10 @@ mod linear;
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use image_codecs_common::{validate_dimensions, validate_rgba, CodecError};
+use image_codecs_common::{
+    estimate_resize, guard_dimensions, guard_memory_budget, validate_dimensions, validate_rgba,
+    CodecError,
+};
 use wasm_bindgen::prelude::*;
 
 /// Guard called from JS *before* the pixel buffer crosses into WASM memory.
@@ -35,6 +38,48 @@ fn filter_from_u8(filter: u8) -> Result<FilterType, String> {
             CodecError::UnsupportedOption.code()
         )),
     }
+}
+
+/// Pre-flight limits: source and destination per-side caps + peak-memory
+/// estimate (sRGB: `(src+dst)*8 + 4 MiB`; linear light adds the CSR tap-table
+/// bound and uses `*16`).
+#[allow(clippy::too_many_arguments)]
+fn guard_resize_limits(
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    filter: u8,
+    linear_light: bool,
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<(), String> {
+    guard_dimensions(src_w, src_h, max_pixels, max_dimension)?;
+    guard_dimensions(dst_w, dst_h, max_pixels, max_dimension)?;
+    let src_px = (src_w as u64) * (src_h as u64);
+    let dst_px = (dst_w as u64) * (dst_h as u64);
+    let tap_bytes = if linear_light {
+        let kernel = linear::Kernel::from_u8(filter).ok_or_else(|| {
+            format!(
+                "{}: unknown filter {filter} (expected 0=Lanczos3, 1=Mitchell, 2=Bilinear)",
+                CodecError::UnsupportedOption.code()
+            )
+        })?;
+        linear::tap_bytes_bound(
+            src_w as usize,
+            src_h as usize,
+            dst_w as usize,
+            dst_h as usize,
+            kernel,
+        )
+    } else {
+        0
+    };
+    guard_memory_budget(
+        estimate_resize(src_px, dst_px, linear_light, tap_bytes),
+        max_memory_bytes,
+    )
 }
 
 /// Resize RGBA8 pixels.
@@ -67,9 +112,7 @@ pub fn resize_rgba_native(
                 CodecError::UnsupportedOption.code()
             )
         })?;
-        return Ok(linear::resize_linear(
-            rgba, src_w, src_h, dst_w, dst_h, kernel,
-        ));
+        return linear::resize_linear(rgba, src_w, src_h, dst_w, dst_h, kernel);
     }
 
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter_type));
@@ -94,7 +137,21 @@ pub fn resize_rgba(
     filter: u8,
     linear_light: bool,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_resize_limits(
+        src_w,
+        src_h,
+        dst_w,
+        dst_h,
+        filter,
+        linear_light,
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
     resize_rgba_native(
         rgba,
         src_w,
@@ -250,5 +307,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+    }
+
+    #[test]
+    fn guard_rejects_dimension_cap_and_memory_budget() {
+        let dim = guard_resize_limits(100_000, 1, 10, 10, 0, false, DEFAULT_MAX_PIXELS, 0, 0)
+            .unwrap_err();
+        assert!(dim.starts_with("INVALID_DIMENSIONS: "), "{dim}");
+        let mem = guard_resize_limits(
+            2000,
+            2000,
+            2000,
+            2000,
+            0,
+            false,
+            DEFAULT_MAX_PIXELS,
+            0,
+            8 * 1024 * 1024,
+        )
+        .unwrap_err();
+        assert!(mem.starts_with("MEMORY_BUDGET_EXCEEDED: "), "{mem}");
+        assert!(
+            guard_resize_limits(1920, 1080, 960, 540, 0, true, DEFAULT_MAX_PIXELS, 0, 0).is_ok()
+        );
     }
 }

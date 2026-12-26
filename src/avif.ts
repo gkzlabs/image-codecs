@@ -10,6 +10,8 @@
 
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   DEFAULT_MAX_PIXELS,
   type AvifEncodeOptions,
   type CodecEncoder,
@@ -20,8 +22,12 @@ import {
 } from './types.js';
 import {
   clampInt,
+  estimateAvif,
+  guardOpLimits,
   loadWasmModule,
   normalizeRgba,
+  resolveMaxDimension,
+  resolveMaxMemoryBytes,
   resolveMaxPixels,
   toCodecError,
   type WasmGlue,
@@ -34,6 +40,8 @@ export const AVIF_DEFAULTS = {
   quality: 50,
   speed: 6,
   maxPixels: DEFAULT_MAX_PIXELS,
+  maxDimension: DEFAULT_MAX_DIMENSION,
+  maxMemoryBytes: DEFAULT_MAX_MEMORY_BYTES,
 } as const satisfies Required<AvifEncodeOptions>;
 
 /** Positional argument layout of the `encode_avif` WASM export. */
@@ -44,6 +52,8 @@ export const AVIF_SIGNATURE = [
   'quality',
   'speed',
   'maxPixels',
+  'maxDimension',
+  'maxMemoryBytes',
 ] as const;
 
 const AVIF_GLUE_URL = new URL('./wasm/avif/avif.js', import.meta.url);
@@ -58,6 +68,8 @@ interface AvifWasm extends WasmGlue {
     quality: number,
     speed: number,
     maxPixels: number,
+    maxDimension: number,
+    maxMemoryBytes: number,
   ): Uint8Array;
 }
 
@@ -96,14 +108,18 @@ export async function encodeAvif(
 ): Promise<Uint8Array> {
   const { rgba, width, height } = normalizeRgba(image);
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
   const quality = clampInt(options.quality ?? AVIF_DEFAULTS.quality, 1, 100, 'quality');
   const speed = clampInt(options.speed ?? AVIF_DEFAULTS.speed, 1, 10, 'speed');
+  // JS pre-flight (same formulas as Rust): reject before copying pixels / loading WASM.
+  guardOpLimits(width, height, estimateAvif(width * height), maxPixels, maxDimension, maxMemoryBytes);
 
   const wasm = await loadAvif(options);
   try {
     // Rust-side guard: runs before the pixel buffer is copied into WASM memory.
     wasm.check_dimensions(width, height, maxPixels);
-    return wasm.encode_avif(rgba, width, height, quality, speed, maxPixels);
+    return wasm.encode_avif(rgba, width, height, quality, speed, maxPixels, maxDimension, maxMemoryBytes);
   } catch (error) {
     throw toCodecError(error);
   }
@@ -138,6 +154,8 @@ export function avifCodec(
       quality: clampInt(options.quality ?? AVIF_DEFAULTS.quality, 1, 100, 'quality'),
       speed: clampInt(options.speed ?? AVIF_DEFAULTS.speed, 1, 10, 'speed'),
       maxPixels: resolveMaxPixels(options.maxPixels),
+      maxDimension: resolveMaxDimension(options.maxDimension),
+      maxMemoryBytes: resolveMaxMemoryBytes(options.maxMemoryBytes),
     },
   };
 }

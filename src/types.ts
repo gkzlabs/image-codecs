@@ -8,6 +8,10 @@
 
 /** Default `maxPixels` guard (mirrors `DEFAULT_MAX_PIXELS` in `crates/common`). */
 export const DEFAULT_MAX_PIXELS = 50_000_000;
+/** Default per-side cap (width or height, pixels) — mirrors `DEFAULT_MAX_DIMENSION`. */
+export const DEFAULT_MAX_DIMENSION = 65_535;
+/** Default peak WASM memory budget per operation (256 MiB) — mirrors `DEFAULT_MAX_MEMORY_BYTES`. */
+export const DEFAULT_MAX_MEMORY_BYTES = 256 * 1024 * 1024;
 
 /**
  * Anything the WASM loader can turn into an instantiated module.
@@ -68,6 +72,7 @@ export type QuantizeDither = 'none' | 'ordered' | 'floyd-steinberg';
 export type CodecErrorCode =
   | 'INVALID_DIMENSIONS'
   | 'TOO_MANY_PIXELS'
+  | 'MEMORY_BUDGET_EXCEEDED'
   | 'BUFFER_LENGTH_MISMATCH'
   | 'UNSUPPORTED_OPTION'
   | 'INVALID_OPTION'
@@ -93,9 +98,24 @@ export interface CommonOptions {
   /**
    * Upper bound on `width * height` (source and, for resize, destination).
    * Checked in Rust *before* pixel data is copied into WASM memory.
-   * `0` / `undefined` = 50_000_000.
+   * `undefined` = 50_000_000. Values must be finite integers >= 1 —
+   * `0`, fractions, negatives, `NaN` and `Infinity` throw `INVALID_OPTION`.
    */
   maxPixels?: number;
+  /**
+   * Per-side cap on width and height (source and, for resize/crop/SVG, the
+   * output dimensions). `undefined` = 65_535. Exceeding it throws
+   * `CodecError('INVALID_DIMENSIONS')` before any allocation, preventing
+   * extreme-aspect strips from blowing up tap tables / scanline buffers.
+   */
+  maxDimension?: number;
+  /**
+   * Estimated peak WASM memory budget in bytes for this operation (caller must
+   * leave room for the JS-side buffers too). `undefined` = 256 MiB.
+   * Exceeding it throws `CodecError('MEMORY_BUDGET_EXCEEDED')` before any
+   * pixel data is copied into WASM memory. Finite integer >= 1.
+   */
+  maxMemoryBytes?: number;
 }
 
 /** Where to load the WASM binary / glue from. Omit to use the bundled defaults. */
@@ -328,6 +348,8 @@ export interface IccOptions extends CommonOptions {
 /** `options` carried by an `opsCodec()` descriptor. */
 export interface OpsDescriptorOptions {
   maxPixels: number;
+  maxDimension: number;
+  maxMemoryBytes: number;
   sigma?: number;
   amount?: number;
   degrees?: number;
@@ -371,6 +393,8 @@ export interface SvgDescriptorOptions {
   fit: number;
   background: Uint8Array;
   maxPixels: number;
+  maxDimension: number;
+  maxMemoryBytes: number;
 }
 
 /**

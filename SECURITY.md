@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.6.x   | :white_check_mark: (current) |
+| 0.7.x   | :white_check_mark: (current) |
+| 0.6.x   | :white_check_mark: |
 | 0.5.x / 0.4.x / 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
 | 0.1.x   | :white_check_mark: critical fixes only |
 
@@ -39,6 +40,14 @@ sure the original message arrived.
 4. Credit in the release notes if desired
 
 ## Security Model
+
+- **Pre-allocation limits** — every codec/op validates `width`/`height` against `maxPixels`
+  (default 50 000 000), `maxDimension` (default 65 535 per side — rejects extreme-aspect strips)
+  and an estimated peak-WASM-memory budget `maxMemoryBytes` (default 256 MiB). The JS wrapper
+  runs the same pure formula before copying pixels into WASM; the Rust entry points re-check
+  before allocating (`MEMORY_BUDGET_EXCEEDED`). Linear-light resize builds flat CSR tap tables
+  (`try_reserve_exact` → `MEMORY_BUDGET_EXCEEDED` instead of an abort) and all row/output buffers
+  use fallible allocation too.
 
 - **Memory safety** — all codecs are Rust compiled to `wasm32-unknown-unknown`; the WASM sandbox
   bounds every load/store, so a malformed input cannot read outside the module's linear memory.

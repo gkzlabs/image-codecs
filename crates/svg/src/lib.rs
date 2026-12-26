@@ -19,7 +19,10 @@
 //! derive the missing side from the SVG aspect ratio (both 0 → original size).
 //! `background` is empty (transparent) or 4 RGBA bytes painted under the SVG.
 
-use image_codecs_common::{validate_dimensions, CodecError};
+use image_codecs_common::{
+    estimate_svg, guard_dimensions, guard_memory_budget, validate_dimensions, CodecError,
+    DEFAULT_MAX_DIMENSION, DEFAULT_MAX_MEMORY_BYTES,
+};
 use resvg::{tiny_skia, usvg};
 use wasm_bindgen::prelude::*;
 
@@ -124,6 +127,29 @@ pub fn rasterize_svg_native(
     background: &[u8],
     max_pixels: u32,
 ) -> Result<Vec<u8>, String> {
+    rasterize_svg_impl(
+        svg,
+        req_w,
+        req_h,
+        fit,
+        background,
+        max_pixels,
+        DEFAULT_MAX_DIMENSION,
+        DEFAULT_MAX_MEMORY_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_svg_impl(
+    svg: &[u8],
+    req_w: u32,
+    req_h: u32,
+    fit: u8,
+    background: &[u8],
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<Vec<u8>, String> {
     if svg.is_empty() {
         return Err(wire(CodecError::DecodeFailed, "SVG input is empty"));
     }
@@ -158,8 +184,11 @@ pub fn rasterize_svg_native(
     }
 
     let p = resolve_placement(iw, ih, req_w, req_h, fit);
-    validate_dimensions(p.out_w, p.out_h, max_pixels)
-        .map_err(|e| e.to_wire(p.out_w, p.out_h, max_pixels))?;
+    guard_dimensions(p.out_w, p.out_h, max_pixels, max_dimension)?;
+    guard_memory_budget(
+        estimate_svg((p.out_w as u64) * (p.out_h as u64)),
+        max_memory_bytes,
+    )?;
 
     let (out_w, out_h) = (p.out_w, p.out_h);
     let bytes = (out_w as u64) * (out_h as u64) * 4;
@@ -195,6 +224,7 @@ pub fn rasterize_svg_native(
 
 /// WASM entry point. Errors are `"CODE: message"` strings.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn rasterize_svg(
     svg: &[u8],
     width: u32,
@@ -202,9 +232,20 @@ pub fn rasterize_svg(
     fit: u8,
     background: &[u8],
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
-    rasterize_svg_native(svg, width, height, fit, background, max_pixels)
-        .map_err(|e| JsValue::from_str(&e))
+    rasterize_svg_impl(
+        svg,
+        width,
+        height,
+        fit,
+        background,
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))
 }
 
 #[cfg(test)]
@@ -424,5 +465,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn guard_rejects_dimension_cap_and_memory_budget() {
+        // 100x100 px at a tiny 1 MiB cap: estimate = 10*10_000 + 4 MiB > 1 MiB
+        let mem = rasterize_svg_impl(
+            RED_RECT.as_bytes(),
+            100,
+            100,
+            FIT_STRETCH,
+            &[],
+            DEFAULT_MAX_PIXELS,
+            0,
+            1 * 1024 * 1024,
+        )
+        .unwrap_err();
+        assert!(mem.starts_with("MEMORY_BUDGET_EXCEEDED: "), "{mem}");
+        let dim = rasterize_svg_impl(
+            RED_RECT.as_bytes(),
+            100,
+            100,
+            FIT_STRETCH,
+            &[],
+            DEFAULT_MAX_PIXELS,
+            50,
+            0,
+        )
+        .unwrap_err();
+        assert!(dim.starts_with("INVALID_DIMENSIONS: "), "{dim}");
+        assert!(rasterize_svg_native(RED_RECT.as_bytes(), 0, 0, FIT_ORIGINAL, &[], MAX).is_ok());
     }
 }

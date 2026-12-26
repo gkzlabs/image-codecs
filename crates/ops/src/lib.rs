@@ -13,7 +13,10 @@
 //! deterministic (no floats with fast-math, no hash iteration order), and
 //! returns a `"CODE: message"` error string on failure.
 
-use image_codecs_common::{validate_dimensions, validate_rgba, CodecError};
+use image_codecs_common::{
+    estimate_ops_blur, estimate_ops_composite, estimate_ops_icc, estimate_ops_simple,
+    guard_dimensions, guard_memory_budget, validate_dimensions, validate_rgba, CodecError,
+};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use wasm_bindgen::prelude::*;
 
@@ -35,6 +38,26 @@ pub const MAX_SIGMA: f32 = 64.0;
 
 fn wire(code: CodecError, msg: impl AsRef<str>) -> String {
     format!("{}: {}", code.code(), msg.as_ref())
+}
+
+#[inline]
+fn px_count(width: u32, height: u32) -> u64 {
+    (width as u64) * (height as u64)
+}
+
+/// Pre-flight guard shared by every ops entry point: per-side caps on the
+/// given image dimensions + estimated peak WASM memory vs `maxMemoryBytes`.
+#[allow(clippy::too_many_arguments)]
+fn guard_ops_limits(
+    width: u32,
+    height: u32,
+    estimate: u64,
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<(), String> {
+    guard_dimensions(width, height, max_pixels, max_dimension)?;
+    guard_memory_budget(estimate, max_memory_bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -934,6 +957,7 @@ pub fn convert_icc_to_srgb_native(
 // ---------------------------------------------------------------------------
 
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn crop_rgba(
     rgba: &[u8],
     width: u32,
@@ -943,7 +967,21 @@ pub fn crop_rgba(
     out_width: u32,
     out_height: u32,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_simple(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    guard_dimensions(out_width, out_height, max_pixels, max_dimension)
+        .map_err(|e| JsValue::from_str(&e))?;
+
     crop_rgba_native(rgba, width, height, x, y, out_width, out_height, max_pixels)
         .map_err(|e| JsValue::from_str(&e))
 }
@@ -955,7 +993,19 @@ pub fn trim_rgba(
     height: u32,
     tolerance: u8,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_simple(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     trim_rgba_native(rgba, width, height, tolerance, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
@@ -966,7 +1016,19 @@ pub fn rotate_rgba(
     height: u32,
     degrees: u16,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_simple(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     rotate_rgba_native(rgba, width, height, degrees, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
@@ -977,11 +1039,24 @@ pub fn flip_rgba(
     height: u32,
     vertical: bool,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_simple(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     flip_rgba_native(rgba, width, height, vertical, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn composite_rgba(
     base: &[u8],
     base_width: u32,
@@ -993,7 +1068,24 @@ pub fn composite_rgba(
     y: i32,
     opacity: f32,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        base_width,
+        base_height,
+        estimate_ops_composite(
+            px_count(base_width, base_height),
+            px_count(overlay_width, overlay_height),
+        ),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    guard_dimensions(overlay_width, overlay_height, max_pixels, max_dimension)
+        .map_err(|e| JsValue::from_str(&e))?;
+
     composite_rgba_native(
         base,
         base_width,
@@ -1016,7 +1108,19 @@ pub fn blur_rgba(
     height: u32,
     sigma: f32,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_blur(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     blur_rgba_native(rgba, width, height, sigma, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
@@ -1028,7 +1132,19 @@ pub fn sharpen_rgba(
     sigma: f32,
     amount: f32,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_blur(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     sharpen_rgba_native(rgba, width, height, sigma, amount, max_pixels)
         .map_err(|e| JsValue::from_str(&e))
 }
@@ -1039,18 +1155,43 @@ pub fn grayscale_rgba(
     width: u32,
     height: u32,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_simple(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     grayscale_rgba_native(rgba, width, height, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn convert_icc_to_srgb(
     rgba: &[u8],
     width: u32,
     height: u32,
     icc: &[u8],
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_ops_limits(
+        width,
+        height,
+        estimate_ops_icc(px_count(width, height)),
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
     convert_icc_to_srgb_native(rgba, width, height, icc, max_pixels)
         .map_err(|e| JsValue::from_str(&e))
 }
@@ -1454,5 +1595,18 @@ mod tests {
         for px in out.chunks_exact(4) {
             assert!(px[0] <= 2, "red bled through alpha-0 pixels: {px:?}");
         }
+    }
+
+    #[test]
+    fn guards_dimension_cap_and_memory_budget_per_op() {
+        let dim = guard_ops_limits(100_000, 1, estimate_ops_simple(100_000), 0, 0, 0).unwrap_err();
+        assert!(dim.starts_with("INVALID_DIMENSIONS: "), "{dim}");
+        let px = px_count(3000, 3000);
+        let mem = guard_ops_limits(3000, 3000, estimate_ops_blur(px), 0, 0, 200 * 1024 * 1024)
+            .unwrap_err();
+        assert!(mem.starts_with("MEMORY_BUDGET_EXCEEDED: "), "{mem}");
+        assert!(
+            guard_ops_limits(1920, 1080, estimate_ops_blur(px_count(1920, 1080)), 0, 0, 0).is_ok()
+        );
     }
 }

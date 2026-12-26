@@ -1,5 +1,7 @@
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   DEFAULT_MAX_PIXELS,
   type CodecErrorCode,
   type ImageDataLike,
@@ -26,6 +28,7 @@ const ERROR_CODES = new Set<CodecErrorCode>([
   'ENCODE_FAILED',
   'DECODE_FAILED',
   'WASM_LOAD_FAILED',
+  'MEMORY_BUDGET_EXCEEDED',
 ]);
 
 /**
@@ -125,6 +128,146 @@ export function resolveMaxPixels(value?: number): number {
     throw new CodecError('INVALID_OPTION', `maxPixels must be a positive integer, got ${String(value)}`);
   }
   return Math.min(value, 0xffff_ffff);
+}
+
+/** `undefined` → default per-side cap; anything else must be a finite integer >= 1. */
+export function resolveMaxDimension(value?: number): number {
+  if (value === undefined) return DEFAULT_MAX_DIMENSION;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new CodecError('INVALID_OPTION', `maxDimension must be a positive integer, got ${String(value)}`);
+  }
+  return Math.min(value, 0xffff_ffff);
+}
+
+/** `undefined` → default 256 MiB; anything else must be a finite integer >= 1. */
+export function resolveMaxMemoryBytes(value?: number): number {
+  if (value === undefined) return DEFAULT_MAX_MEMORY_BYTES;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new CodecError('INVALID_OPTION', `maxMemoryBytes must be a positive integer, got ${String(value)}`);
+  }
+  return Math.min(value, 0xffff_ffff);
+}
+
+const MIB = 1024 * 1024;
+
+/**
+ * Pure-JS replica of the Rust pre-flight guard (`crates/common::guard_dimensions`):
+ * same order (zero dims / pixel cap first, then per-side maxDimension) and same
+ * error codes, so rejected inputs never get copied into WASM memory. Call it
+ * before loading / invoking a codec module.
+ */
+export function guardDimensions(
+  width: number,
+  height: number,
+  maxPixels: number,
+  maxDimension: number,
+): void {
+  if (width === 0 || height === 0) {
+    throw new CodecError(
+      'INVALID_DIMENSIONS',
+      `width and height must be greater than zero (got ${width}x${height})`,
+    );
+  }
+  const pixels = width * height;
+  if (pixels > maxPixels) {
+    throw new CodecError(
+      'TOO_MANY_PIXELS',
+      `${width}x${height} exceeds maxPixels of ${maxPixels} pixels`,
+    );
+  }
+  if (width > maxDimension) {
+    throw new CodecError(
+      'INVALID_DIMENSIONS',
+      `width ${width} exceeds maxDimension of ${maxDimension} pixels`,
+    );
+  }
+  if (height > maxDimension) {
+    throw new CodecError(
+      'INVALID_DIMENSIONS',
+      `height ${height} exceeds maxDimension of ${maxDimension} pixels`,
+    );
+  }
+}
+
+/** Pure-JS replica of `crates/common::guard_memory_budget`. */
+export function guardMemoryBudget(estimatedBytes: number, maxMemoryBytes: number): void {
+  if (estimatedBytes > maxMemoryBytes) {
+    throw new CodecError(
+      'MEMORY_BUDGET_EXCEEDED',
+      `estimated peak WASM memory of ${estimatedBytes} bytes exceeds maxMemoryBytes of ${maxMemoryBytes} bytes`,
+    );
+  }
+}
+
+/** Combined pre-flight: dimensions + estimated peak WASM memory. */
+export function guardOpLimits(
+  width: number,
+  height: number,
+  estimatedBytes: number,
+  maxPixels: number,
+  maxDimension: number,
+  maxMemoryBytes: number,
+): void {
+  guardDimensions(width, height, maxPixels, maxDimension);
+  guardMemoryBudget(estimatedBytes, maxMemoryBytes);
+}
+
+// --- Peak WASM memory estimates (identical formulas to `crates/common`) -----
+
+export function estimateAvif(px: number): number {
+  return px * 40 + 16 * MIB;
+}
+export function estimatePng(px: number, level: number): number {
+  return level >= 2 ? px * 76 + 16 * MIB : px * 16 + 4 * MIB;
+}
+export function estimatePngIndexed(px: number): number {
+  return px * 16 + 4 * MIB;
+}
+export function estimateResize(
+  srcPx: number,
+  dstPx: number,
+  linearLight: boolean,
+  tapBytes: number,
+): number {
+  return (srcPx + dstPx) * (linearLight ? 16 : 8) + tapBytes + 4 * MIB;
+}
+/** Upper bound of the CSR tap-table bytes (matches `linear::tap_bytes_bound`). */
+export function estimateResizeTapBytes(
+  sw: number,
+  sh: number,
+  dw: number,
+  dh: number,
+  kernelSupport: number,
+): number {
+  const axis = (src: number, dst: number): number => {
+    const scale = dst / src;
+    const dstScale = scale < 1 ? 1 / scale : 1;
+    const radius = kernelSupport * dstScale;
+    const maxTaps = Math.max(1, Math.min(src, Math.ceil(2 * radius) + 3));
+    return dst * 4 + (dst + 1) * 4 + dst * maxTaps * 4;
+  };
+  return axis(sw, dw) + axis(sh, dh);
+}
+export function estimateOpsBlur(px: number): number {
+  return px * 28 + 4 * MIB;
+}
+export function estimateOpsSimple(px: number): number {
+  return px * 16 + 4 * MIB;
+}
+export function estimateOpsComposite(basePx: number, overlayPx: number): number {
+  return (basePx + overlayPx) * 16 + 4 * MIB;
+}
+export function estimateOpsIcc(px: number): number {
+  return px * 20 + 4 * MIB;
+}
+export function estimateQuantize(px: number): number {
+  return px * 10 + 4 * MIB;
+}
+export function estimateJpeg(px: number): number {
+  return px * 16 + 4 * MIB;
+}
+export function estimateSvg(dstPx: number): number {
+  return dstPx * 10 + 4 * MIB;
 }
 
 export function clampInt(value: number, min: number, max: number, name: string): number {

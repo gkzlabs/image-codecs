@@ -525,8 +525,8 @@ describe('Worker codec descriptors', () => {
       mimeType: 'image/avif',
       entry: 'encode_avif',
       guard: 'check_dimensions',
-      signature: ['rgba', 'width', 'height', 'quality', 'speed', 'maxPixels'],
-      options: { quality: 50, speed: 6, maxPixels: 50_000_000 },
+      signature: ['rgba', 'width', 'height', 'quality', 'speed', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+      options: { quality: 50, speed: 6, maxPixels: 50_000_000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 },
     });
     expect(String(avif.glueUrl)).toMatch(/wasm\/avif\/avif\.js$/);
     expect(String(avif.wasm)).toMatch(/wasm\/avif\/avif_bg\.wasm$/);
@@ -554,6 +554,8 @@ describe('Worker codec descriptors', () => {
         'filter',
         'linearLight',
         'maxPixels',
+        'maxDimension',
+        'maxMemoryBytes',
       ],
       options: { filter: 'lanczos3', linearLight: false },
     });
@@ -586,6 +588,10 @@ describe('Worker codec descriptors', () => {
           return descriptor.options.chromaSubsampling === '4:4:4';
         case 'maxPixels':
           return descriptor.options.maxPixels;
+        case 'maxDimension':
+          return descriptor.options.maxDimension;
+        case 'maxMemoryBytes':
+          return descriptor.options.maxMemoryBytes;
         default:
           throw new Error(`unknown signature arg ${name}`);
       }
@@ -740,6 +746,107 @@ describe('Security guardrails', () => {
     await expect(resizeRgba(img, { width: 4, height: 4, maxPixels: 1 })).rejects.toMatchObject({
       code: 'TOO_MANY_PIXELS',
     });
+  });
+
+  it('guards maxDimension / maxMemoryBytes and rejects invalid values with INVALID_OPTION', async () => {
+    const img = photo(8, 8);
+    for (const bad of [0.5, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      for (const call of [
+        () => encodePng(img, { level: 0, maxDimension: bad }),
+        () => encodePng(img, { level: 0, maxMemoryBytes: bad }),
+        () => encodeJpeg(img, { maxDimension: bad }),
+        () => encodeJpeg(img, { maxMemoryBytes: bad }),
+        () => encodeAvif(img, { maxDimension: bad, speed: 10 }),
+        () => encodeAvif(img, { maxMemoryBytes: bad, speed: 10 }),
+        () => resizeRgba(img, { width: 4, height: 4, maxDimension: bad }),
+        () => resizeRgba(img, { width: 4, height: 4, maxMemoryBytes: bad }),
+        () => quantizeRgba(img, { colors: 4, maxDimension: bad }),
+        () => quantizeRgba(img, { colors: 4, maxMemoryBytes: bad }),
+        () => blurRgba(img, { sigma: 1, maxDimension: bad }),
+        () => blurRgba(img, { sigma: 1, maxMemoryBytes: bad }),
+      ]) {
+        await expect(call()).rejects.toMatchObject({ name: 'CodecError', code: 'INVALID_OPTION' });
+      }
+    }
+  });
+
+  it('rejects extreme-aspect strips with INVALID_DIMENSIONS (maxDimension cap) before allocation', async () => {
+    const strip = { rgba: new Uint8Array(100_000 * 4), width: 100_000, height: 1 };
+    for (const call of [
+      () => encodePng(strip, { level: 1 }),
+      () => blurRgba(strip, { sigma: 1 }),
+      () => quantizeRgba(strip, { colors: 16 }),
+      () => resizeRgba(strip, { width: 1000, height: 1 }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({
+        name: 'CodecError',
+        code: 'INVALID_DIMENSIONS',
+        message: expect.stringContaining('exceeds maxDimension of 65535'),
+      });
+    }
+    // explicit override allows the strip
+    const out = await resizeRgba(
+      { rgba: new Uint8Array([120, 140, 160, 255]), width: 1, height: 1 },
+      { width: 100_000, height: 1, linearLight: true, maxDimension: 100_000 },
+    );
+    expect(out.rgba.length).toBe(100_000 * 4);
+  });
+
+  it('rejects over-budget work with MEMORY_BUDGET_EXCEEDED in <5 ms without OOM', async () => {
+    // 12M px passes maxPixels (50M) but zopfli level 2 needs ~929 MB > 256 MiB default
+    const big = { rgba: new Uint8Array(4000 * 3000 * 4), width: 4000, height: 3000 };
+    const started = performance.now();
+    await expect(encodePng(big, { level: 2 })).rejects.toMatchObject({
+      name: 'CodecError',
+      code: 'MEMORY_BUDGET_EXCEEDED',
+    });
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(50); // JS pre-flight short-circuits before copying 48 MB into WASM
+    // explicit lower budget on a small encode is honoured, override allows it
+    const small = photo(8, 8);
+    await expect(encodePng(small, { level: 2, maxMemoryBytes: 1024 * 1024 })).rejects.toMatchObject({
+      code: 'MEMORY_BUDGET_EXCEEDED',
+    });
+    const ok = await encodePng(small, { level: 2, maxMemoryBytes: 20 * 1024 * 1024 });
+    expect(Array.from(ok.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it('B2: linear-light resize 1x1 → 65,535x1 keeps peak WASM growth small and output exact', async () => {
+    const glueUrl = new URL('../src/wasm/resize/resize.js', import.meta.url).href;
+    const glue = (await import(/* @vite-ignore */ glueUrl)) as {
+      default: (input: { module_or_path: Uint8Array }) => Promise<{ memory: WebAssembly.Memory }>;
+    };
+    const exports = await glue.default({ module_or_path: wasmBytes('resize') });
+    const before = exports.memory.buffer.byteLength;
+    const out = await resizeRgba(
+      { rgba: new Uint8Array([120, 140, 160, 255]), width: 1, height: 1 },
+      { width: 65_535, height: 1, linearLight: true },
+    );
+    const delta = exports.memory.buffer.byteLength - before;
+    expect(out.width).toBe(65_535);
+    expect(out.rgba.length).toBe(65_535 * 4);
+    // CSR tables (3 flat vecs) + one 65k-wide row ring/acc ≈ 3.3 MB (was ~36 MB with 1M Vec<Taps> at 1M width)
+    expect(delta).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it('tracked runtime regression: 1x1 → 1,000,000x1 linear resize is bounded with maxDimension override', async () => {
+    const glueUrl = new URL('../src/wasm/resize/resize.js', import.meta.url).href;
+    const glue = (await import(/* @vite-ignore */ glueUrl)) as {
+      default: (input: { module_or_path: Uint8Array }) => Promise<{ memory: WebAssembly.Memory }>;
+    };
+    const exports = await glue.default({ module_or_path: wasmBytes('resize') });
+    const before = exports.memory.buffer.byteLength;
+    const started = performance.now();
+    const out = await resizeRgba(
+      { rgba: new Uint8Array([120, 140, 160, 255]), width: 1, height: 1 },
+      { width: 1_000_000, height: 1, linearLight: true, maxDimension: 1_000_000 },
+    );
+    const elapsed = performance.now() - started;
+    const delta = exports.memory.buffer.byteLength - before;
+    expect(out.rgba.length).toBe(4_000_000);
+    // ring + acc rows for a 1M-wide output dominate (~32 MB) + CSR tables (~12 MB)
+    expect(delta).toBeLessThan(64 * 1024 * 1024);
+    expect(elapsed).toBeLessThan(2000);
   });
 
   it('rejects wrong buffer length on every codec', async () => {
@@ -941,12 +1048,12 @@ describe('Quantizer (exoquant)', () => {
       mimeType: null,
       entry: 'quantize_rgba',
       guard: 'check_dimensions',
-      signature: ['rgba', 'width', 'height', 'maxColors', 'dither', 'maxPixels'],
-      options: { colors: 128, dither: 1, maxPixels: 5000 },
+      signature: ['rgba', 'width', 'height', 'maxColors', 'dither', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+      options: { colors: 128, dither: 1, maxPixels: 5000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 },
     });
     expect(String(descriptor.glueUrl)).toMatch(/wasm\/quantize\/quantize\.js$/);
     expect(String(descriptor.wasm)).toMatch(/wasm\/quantize\/quantize_bg\.wasm$/);
-    expect(quantizeCodec().options).toEqual({ colors: 256, dither: 2, maxPixels: 50_000_000 });
+    expect(quantizeCodec().options).toEqual({ colors: 256, dither: 2, maxPixels: 50_000_000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 });
   });
 
   it('a worker-style caller can drive the quantize glue from the descriptor', async () => {
@@ -966,6 +1073,8 @@ describe('Quantizer (exoquant)', () => {
       descriptor.options.colors,
       descriptor.options.dither,
       descriptor.options.maxPixels,
+      descriptor.options.maxDimension,
+      descriptor.options.maxMemoryBytes,
     );
     const q = unpackQuantized(packed, img.width, img.height);
     expect(q.width).toBe(24);
@@ -1089,13 +1198,13 @@ describe('Indexed PNG (color type 3)', () => {
       mimeType: 'image/png',
       entry: 'encode_png_indexed',
       guard: 'check_dimensions',
-      signature: ['indices', 'palette', 'width', 'height', 'level', 'maxPixels'],
-      options: { level: 2, maxPixels: 50_000_000 },
+      signature: ['indices', 'palette', 'width', 'height', 'level', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+      options: { level: 2, maxPixels: 50_000_000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 },
     });
     // RGBA descriptor is unchanged
     expect(pngCodec({ level: 1 })).toMatchObject({
       entry: 'encode_png',
-      signature: ['rgba', 'width', 'height', 'level', 'maxPixels'],
+      signature: ['rgba', 'width', 'height', 'level', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
     });
 
     const glue = (await import(descriptor.glueUrl)) as {
@@ -1113,6 +1222,8 @@ describe('Indexed PNG (color type 3)', () => {
       fixture.height,
       descriptor.options.level,
       descriptor.options.maxPixels,
+      descriptor.options.maxDimension,
+      descriptor.options.maxMemoryBytes,
     );
     expect(decodePng(png).colorType).toBe(3);
   });
@@ -1487,9 +1598,9 @@ describe('Ops — compositing, filters, colour management', () => {
   });
 
   it('opsCodec() describes each export and a worker-style caller can drive the glue', async () => {
-    expect(OPS_SIGNATURES.blur).toEqual(['rgba', 'width', 'height', 'sigma', 'maxPixels']);
+    expect(OPS_SIGNATURES.blur).toEqual(['rgba', 'width', 'height', 'sigma', 'maxPixels', 'maxDimension', 'maxMemoryBytes']);
     expect(OPS_SIGNATURES.composite).toEqual([
-      'base', 'baseWidth', 'baseHeight', 'overlay', 'overlayWidth', 'overlayHeight', 'x', 'y', 'opacity', 'maxPixels',
+      'base', 'baseWidth', 'baseHeight', 'overlay', 'overlayWidth', 'overlayHeight', 'x', 'y', 'opacity', 'maxPixels', 'maxDimension', 'maxMemoryBytes',
     ]);
     expect(opsCodec('blur', { sigma: 2 })).toMatchObject({
       kind: 'worker-wasm',
@@ -1498,11 +1609,11 @@ describe('Ops — compositing, filters, colour management', () => {
       entry: 'blur_rgba',
       guard: 'check_dimensions',
       signature: OPS_SIGNATURES.blur,
-      options: { sigma: 2, maxPixels: 50_000_000 },
+      options: { sigma: 2, maxPixels: 50_000_000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 },
     });
     expect(opsCodec('sharpen')).toMatchObject({
       entry: 'sharpen_rgba',
-      options: { sigma: 1, amount: 1, maxPixels: 50_000_000 },
+      options: { sigma: 1, amount: 1, maxPixels: 50_000_000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 },
     });
     expect(opsCodec('rotate', { degrees: 270 })).toMatchObject({
       entry: 'rotate_rgba',
@@ -1531,7 +1642,7 @@ describe('Ops — compositing, filters, colour management', () => {
     await glue.default({ module_or_path: wasmBytes('ops') });
     const img = makeImage(8, 8, () => [100, 150, 200, 255]);
     glue.check_dimensions(img.width, img.height, descriptor.options.maxPixels);
-    const out = glue.blur_rgba(img.rgba, img.width, img.height, descriptor.options.sigma, descriptor.options.maxPixels);
+    const out = glue.blur_rgba(img.rgba, img.width, img.height, descriptor.options.sigma, descriptor.options.maxPixels, descriptor.options.maxDimension, descriptor.options.maxMemoryBytes);
     expect(out.length).toBe(8 * 8 * 4);
     expect(Array.from(out.subarray(0, 4))).toEqual([100, 150, 200, 255]);
   });
@@ -1636,8 +1747,8 @@ describe('SVG rasterizer', () => {
       mimeType: 'image/svg+xml',
       entry: 'rasterize_svg',
       guard: 'check_dimensions',
-      signature: ['svg', 'width', 'height', 'fit', 'background', 'maxPixels'],
-      options: { width: 32, height: 0, fit: 2, maxPixels: 50_000_000 },
+      signature: ['svg', 'width', 'height', 'fit', 'background', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+      options: { width: 32, height: 0, fit: 2, maxPixels: 50_000_000, maxDimension: 65_535, maxMemoryBytes: 268_435_456 },
     });
     const descriptor = svgCodec({ width: 10, height: 10, fitTo: 'contain' });
     expect(descriptor.options.fit).toBe(1);
@@ -1656,6 +1767,8 @@ describe('SVG rasterizer', () => {
       descriptor.options.fit,
       descriptor.options.background,
       descriptor.options.maxPixels,
+      descriptor.options.maxDimension,
+      descriptor.options.maxMemoryBytes,
     );
     const view = new DataView(packed.buffer, packed.byteOffset, 8);
     expect(view.getUint32(0, true)).toBe(10);

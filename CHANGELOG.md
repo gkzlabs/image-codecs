@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+Hardening pass (B2 + B3) before locking the v1.0 API — same `0.6.x` contract, no runtime deps,
+bit-identical output.
+
+### Added
+
+- **`maxDimension` (default 65 535 px per side)** on every codec / op / resize / SVG options
+  object. Rejects extreme-aspect strips (e.g. `100_000×1`) with
+  `CodecError('INVALID_DIMENSIONS', '… exceeds maxDimension of 65535 pixels')` before any
+  allocation. Validated like `maxPixels` from B1 (`undefined` = default; `0`, `0.5`, negatives,
+  `NaN`, `Infinity` → `INVALID_OPTION`).
+- **`maxMemoryBytes` (default 256 MiB = 268 435 456 bytes)** + new error code
+  **`MEMORY_BUDGET_EXCEEDED`**. Each operation estimates its peak WASM memory and rejects before
+  pixels are copied into WASM (JS pre-flight, ≈0.2 ms for 12M px) and again in Rust before
+  allocating:
+  | Op | Estimate |
+  | --- | --- |
+  | `/avif` | `px * 40 + 16 MiB` |
+  | `/png` level 0–1 / level 2–6 (`zopfli`) / indexed | `px * 16 + 4 MiB` / `px * 76 + 16 MiB` / `px * 16 + 4 MiB` |
+  | `/resize` sRGB / linear light | `(src+dst) * 8 + 4 MiB` / `(src+dst) * 16 + tap_bytes + 4 MiB` |
+  | `/quantize` | `px * 10 + 4 MiB` |
+  | `/jpeg` | `px * 16 + 4 MiB` |
+  | `/ops` blur/sharpen · simple ops · composite · ICC | `px * 28 + 4 MiB` · `px * 16 + 4 MiB` · `(base+overlay) * 16 + 4 MiB` · `px * 20 + 4 MiB` |
+  | `/svg` | `dst_px * 10 + 4 MiB` |
+  - `1×1 → 65,535×1` linear resize now stays at ~4.4 MB peak WASM growth (default cap);
+    `100_000×1` is rejected up front; a 12M px PNG level 2 encode is rejected with
+    `MEMORY_BUDGET_EXCEEDED` in ≈0.2 ms instead of reaching a WASM OOM trap.
+  - `WorkerCodecDescriptor.options` includes `maxDimension` / `maxMemoryBytes` and
+    `signature` lists them, so `@gkzlabs/image-compression` v2.1.0 workers pass them to the entry;
+    the legacy 3-argument `check_dimensions(width, height, maxPixels)` guard is unchanged.
+  - `crates/common`: `DEFAULT_MAX_DIMENSION`, `DEFAULT_MAX_MEMORY_BYTES`, `guard_dimensions`,
+    `guard_rgba`, `guard_memory_budget` and all estimate helpers (unit-tested; 1080p stays
+    inside default every estimate).
+
+### Changed
+
+- **B2 — flat CSR tap table in `crates/resize/src/linear.rs`**: `Vec<Taps>` (one `Vec<f32>` per
+  destination pixel, 1M+ allocations on extreme aspect) replaced by
+  `TapTable { starts: Vec<u32>, offsets: Vec<u32>, weights: Vec<f32> }` — 3 allocations per axis,
+  all via `try_reserve_exact` (fallible → `MEMORY_BUDGET_EXCEEDED`, never abort), including the
+  ring / row / accumulator / output buffers. Weight arithmetic and tap order are unchanged:
+  **all 16 snapshot hashes (PNG/AVIF/resize linear across kernels, scales, opaque+alpha) are
+  identical to v0.6.1**. Measured: `1×1 → 65,535×1` 13 ms / 4.4 MB; `1×1 → 1,000,000×1`
+  (with `maxDimension: 1_000_000`) 94 ms / 52.8 MB peak vs v0.6.1's 243 ms / 71.5 MB (the
+  remaining ~32 MB is the two 1M-wide f32 rows: ring + accumulator).
+- **Rust entry points** for all seven WASM modules take two extra args
+  (`max_dimension`, `max_memory_bytes`) after `max_pixels`; existing `*_native` Rust functions
+  keep their signatures. JS wrappers gained identical pure pre-flight checks (`guardDimensions`,
+  `guardMemoryBudget`, `guardOpLimits` + estimate helpers in `src/utils.ts`).
+- **Docs**: README limits section (table + estimates + examples), error table
+  (`MEMORY_BUDGET_EXCEEDED`, `maxDimension`), roadmap 3.6; SECURITY pre-allocation-limits model.
+
+### Tests
+
+- Rust: guard tests in every crate (avif, jpeg, png ×2, resize, quantize, ops, svg, common) +
+  CSR layout/bound and 65,535-wide strip tests in `resize/linear.rs`.
+- Node (`tests/node.spec.ts`, now **100 tests**): `maxDimension`/`maxMemoryBytes` invalid values
+  → `INVALID_OPTION` across 6 codecs; `100_000×1` strips → `INVALID_DIMENSIONS` (+ override
+  works); 12M px PNG level 2 → `MEMORY_BUDGET_EXCEEDED` in <50 ms (≈0.2 ms measured) and budget
+  override honoured; B2 `1×1 → 65,535×1` (<8 MB WASM growth) and `1×1 → 1,000,000×1` override
+  (<64 MB growth, <2 s).
+
 ## [0.6.2] - 2026-12-26
 
 WorkerPool / `WorkerCodecDescriptor` support for `@gkzlabs/image-compression` v2.1.0 (patch,
@@ -300,7 +363,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.7.0
 [0.6.2]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.2
 [0.6.1]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.1
 [0.6.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.0

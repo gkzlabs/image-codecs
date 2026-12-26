@@ -1,6 +1,8 @@
 //! JPEG encoder — `jpeg-encoder` (MIT/Apache-2.0) on top of `image-codecs-common`.
 
-use image_codecs_common::{validate_rgba, CodecError};
+use image_codecs_common::{
+    estimate_jpeg, guard_dimensions, guard_memory_budget, validate_rgba, CodecError,
+};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use wasm_bindgen::prelude::*;
 
@@ -9,6 +11,20 @@ use wasm_bindgen::prelude::*;
 pub fn check_dimensions(width: u32, height: u32, max_pixels: u32) -> Result<(), JsValue> {
     image_codecs_common::validate_dimensions(width, height, max_pixels)
         .map_err(|e: CodecError| JsValue::from_str(&e.to_wire(width, height, max_pixels)))
+}
+
+/// Pre-flight limits: per-side cap + estimated peak WASM memory
+/// (`px * 16 + 4 MiB`). Runs before any allocation.
+fn guard_encode_limits(
+    width: u32,
+    height: u32,
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<(), String> {
+    guard_dimensions(width, height, max_pixels, max_dimension)?;
+    let px = (width as u64) * (height as u64);
+    guard_memory_budget(estimate_jpeg(px), max_memory_bytes)
 }
 
 /// Encode RGBA8 pixels to JPEG.
@@ -56,6 +72,7 @@ pub fn encode_jpeg_native(
 
 /// WASM entry point. Errors are `"CODE: message"` strings.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn encode_jpeg(
     rgba: &[u8],
     width: u32,
@@ -64,7 +81,11 @@ pub fn encode_jpeg(
     progressive: bool,
     chroma_444: bool,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_encode_limits(width, height, max_pixels, max_dimension, max_memory_bytes)
+        .map_err(|e| JsValue::from_str(&e))?;
     encode_jpeg_native(
         rgba,
         width,
@@ -147,5 +168,14 @@ mod tests {
         assert_eq!(&out[..2], &[0xFF, 0xD8]);
         let out = encode_jpeg_native(&rgba, 8, 8, 255, false, false, DEFAULT_MAX_PIXELS).unwrap();
         assert_eq!(&out[..2], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn guard_rejects_dimension_cap_and_memory_budget() {
+        let dim = guard_encode_limits(70_000, 1, DEFAULT_MAX_PIXELS, 0, 0).unwrap_err();
+        assert!(dim.starts_with("INVALID_DIMENSIONS: "), "{dim}");
+        let mem = guard_encode_limits(6000, 6000, 50_000_000, 0, 16 * 1024 * 1024).unwrap_err();
+        assert!(mem.starts_with("MEMORY_BUDGET_EXCEEDED: "), "{mem}");
+        assert!(guard_encode_limits(1920, 1080, 50_000_000, 0, 0).is_ok());
     }
 }

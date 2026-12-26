@@ -17,7 +17,10 @@
 //! pipeline as the RGBA encoder. It pairs with `crates/quantize` for
 //! TinyPNG-style lossy palettes.
 
-use image_codecs_common::{validate_rgba, CodecError};
+use image_codecs_common::{
+    estimate_png, estimate_png_indexed, guard_dimensions, guard_memory_budget, validate_rgba,
+    CodecError,
+};
 use std::num::NonZeroU64;
 use wasm_bindgen::prelude::*;
 
@@ -577,6 +580,35 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(&hasher.finalize().to_be_bytes());
 }
 
+/// Pre-flight limits for the RGBA PNG encoder: per-side cap + peak-memory
+/// estimate (streaming level 0/1 = 16 B/px + 4 MiB, zopfli level 2..=6 =
+/// 76 B/px + 16 MiB).
+fn guard_png_limits(
+    width: u32,
+    height: u32,
+    level: u8,
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<(), String> {
+    guard_dimensions(width, height, max_pixels, max_dimension)?;
+    let px = (width as u64) * (height as u64);
+    guard_memory_budget(estimate_png(px, level.min(6) >= 2), max_memory_bytes)
+}
+
+/// Pre-flight limits for the indexed PNG encoder: `px * 16 + 4 MiB`.
+fn guard_png_indexed_limits(
+    width: u32,
+    height: u32,
+    max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
+) -> Result<(), String> {
+    guard_dimensions(width, height, max_pixels, max_dimension)?;
+    let px = (width as u64) * (height as u64);
+    guard_memory_budget(estimate_png_indexed(px), max_memory_bytes)
+}
+
 /// Encode RGBA8 pixels to PNG.
 ///
 /// * `level` — 0..=6 (clamped). 0 = `sirocco` level 1; 1 = streaming `flate2` +
@@ -632,13 +664,25 @@ pub fn encode_png_native(
 
 /// WASM entry point. Errors are `"CODE: message"` strings.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn encode_png(
     rgba: &[u8],
     width: u32,
     height: u32,
     level: u8,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_png_limits(
+        width,
+        height,
+        level,
+        max_pixels,
+        max_dimension,
+        max_memory_bytes,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
     encode_png_native(rgba, width, height, level, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
@@ -782,6 +826,7 @@ pub fn encode_png_indexed_native(
 
 /// WASM entry point for indexed PNGs. Errors are `"CODE: message"` strings.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn encode_png_indexed(
     indices: &[u8],
     palette: &[u8],
@@ -789,7 +834,11 @@ pub fn encode_png_indexed(
     height: u32,
     level: u8,
     max_pixels: u32,
+    max_dimension: u32,
+    max_memory_bytes: u32,
 ) -> Result<Vec<u8>, JsValue> {
+    guard_png_indexed_limits(width, height, max_pixels, max_dimension, max_memory_bytes)
+        .map_err(|e| JsValue::from_str(&e))?;
     encode_png_indexed_native(indices, palette, width, height, level, max_pixels)
         .map_err(|e| JsValue::from_str(&e))
 }
@@ -1092,5 +1141,17 @@ mod tests {
             encode_png_indexed_native(&[], &palette, u32::MAX, u32::MAX, 0, DEFAULT_MAX_PIXELS),
             "TOO_MANY_PIXELS",
         );
+    }
+
+    #[test]
+    fn guards_dimension_cap_and_zopfli_memory_budget() {
+        let dim = guard_png_limits(100_000, 1, 1, DEFAULT_MAX_PIXELS, 0, 0).unwrap_err();
+        assert!(dim.starts_with("INVALID_DIMENSIONS: "), "{dim}");
+        // 12M px zopfli: 12M*76 + 16 MiB ≈ 929 MB > 256 MiB default
+        let mem = guard_png_limits(4000, 3000, 2, DEFAULT_MAX_PIXELS, 0, 0).unwrap_err();
+        assert!(mem.starts_with("MEMORY_BUDGET_EXCEEDED: "), "{mem}");
+        assert!(guard_png_limits(4000, 3000, 1, DEFAULT_MAX_PIXELS, 0, 0).is_ok());
+        assert!(guard_png_indexed_limits(4000, 3000, DEFAULT_MAX_PIXELS, 0, 0).is_ok());
+        assert!(guard_png_limits(1920, 1080, 2, DEFAULT_MAX_PIXELS, 0, 0).is_ok());
     }
 }

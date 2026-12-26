@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-avif"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "image-codecs-common",
  "ravif",
@@ -386,11 +386,11 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-common"
-version = "0.6.2"
+version = "0.7.0"
 
 [[package]]
 name = "image-codecs-jpeg"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "image-codecs-common",
  "jpeg-encoder",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-ops"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "image-codecs-common",
  "moxcms",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-png"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-quantize"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "exoquant",
  "image-codecs-common",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-resize"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "fast_image_resize",
  "image-codecs-common",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-svg"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "image-codecs-common",
  "resvg",

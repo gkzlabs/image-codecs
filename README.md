@@ -48,7 +48,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 - **Pipeline** — `fromRgba(img).resize().quantize().encode()` (or `fromSvg(svg)…`) keeps one decoded buffer between steps (no intermediate encode/decode); the module itself contains **no WASM** and imports codecs only when a step runs.
 - **Pixel ops in Rust** — `crop`, `trim` (auto-trim transparent/uniform border), `rotate` 90/180/270, `flip`, `composite` (source-over, gravity + opacity), `blur` (separable Gaussian on premultiplied alpha), `sharpen` (unsharp mask), `grayscale` (Rec. 709), and `convertIccToSrgb` (moxcms) — all deterministic, all behind `maxPixels`. `blur`/`sharpen` run the separable pass as wasm32 SIMD128 `f32x4` tap loops over one f32 plane and un-premultiply/combine four channels at a time in `finish_row`; `composite` blends its three colour channels as one `f32x4` divide; `blur` at σ ≥ 8 switches to three sliding-window box passes (O(1) in radius, ≈1.6/255 MAE vs the Gaussian at the threshold).
 - **SVG rasterizer** — `rasterizeSvg()` (resvg 0.51 + usvg + tiny-skia, pure Rust): `fitTo: 'contain' | 'stretch' | 'cover' | 'original'`, optional `background`, `maxPixels` guard; paths, shapes, gradients, patterns, clips, masks and filters (text and embedded raster images are not compiled in).
-- **`maxPixels` guard in Rust** (default 50 000 000) — checked before pixel data is copied into WASM memory.
+- **Three Rust guards, checked before pixel data is copied into WASM memory** — `maxPixels` (default 50 000 000), `maxDimension` (65 535 per side — rejects extreme-aspect strips) and `maxMemoryBytes` (default 256 MiB estimated peak WASM memory → `MEMORY_BUDGET_EXCEEDED`). Declared in `CommonOptions` and enforced again in every WASM entry point.
 - **Optional WebGPU accelerator** — `@gkzlabs/image-codecs/webgpu` runs `resize` (linear-light), `blur`, `sharpen`, `grayscale`, `rotate`, `flip`, `crop`, `composite` as GPU-resident compute passes inside `/pipeline` (plain TS + WGSL strings, 0 WASM, ≤10 kB brotli) and **auto-falls back to Rust WASM** when WebGPU is missing, a software adapter is all that exists, the image is too small, or the device is lost. WASM output stays bit-exact deterministic; the GPU path is opt-in and visually identical (≤ 1 LSB per channel).
 - **Provenance-published** — CI builds the WASM, runs every gate, and `npm publish --provenance` runs on GitHub Actions.
 
@@ -640,11 +640,12 @@ Every failure is a `CodecError` (`instanceof Error`) with a stable `code`:
 
 | `code` | When |
 | --- | --- |
-| `INVALID_DIMENSIONS` | width/height is 0, negative, NaN, fractional, > 2³²−1, or not a number |
+| `INVALID_DIMENSIONS` | width/height is 0, negative, NaN, fractional, > 2³²−1, not a number, or exceeds `maxDimension` (default 65 535 per side) |
 | `TOO_MANY_PIXELS` | `width * height` exceeds `maxPixels` (default 50 000 000) — source or resize destination |
 | `BUFFER_LENGTH_MISMATCH` | `rgba.length !== width * height * 4` |
 | `UNSUPPORTED_OPTION` | value not supported by the codec (e.g. unknown filter id, JPEG dimension > 65535) |
 | `INVALID_OPTION` | bad JS option (non-finite number, unknown filter name, resize without width/height, missing image object) |
+| `MEMORY_BUDGET_EXCEEDED` | estimated peak WASM memory of the operation exceeds `maxMemoryBytes` (default 256 MiB) — rejected before pixels are copied, or on a fallible Rust allocation |
 | `ENCODE_FAILED` | the underlying encoder returned an error |
 | `DECODE_FAILED` | input could not be decoded — malformed SVG, an SVG without a usable size, or an unparsable ICC profile |
 | `WASM_LOAD_FAILED` | glue import / WASM fetch or instantiation failed |
@@ -753,16 +754,66 @@ op call or pipeline ops step, and `/svg` (`dist/wasm/svg/svg.js` + `svg_bg.wasm`
 the first `rasterizeSvg()` / `fromSvg()` terminal call — all dynamic `import()`, nothing is fetched
 statically. The SVG module does **not** fetch fonts or external resources.
 
-## `maxPixels` guard
+## Limits: `maxPixels`, `maxDimension`, `maxMemoryBytes`
 
-`check_dimensions(width, height, maxPixels)` is exported from every WASM module and called from
-JS *before* the RGBA buffer is copied into WASM memory. The Rust side re-validates inside every
-encoder (`validate_rgba`) with checked 64-bit arithmetic, so `width * height` overflow, a short
-buffer or an oversized image never reaches an allocator.
+Every codec / op / resize / SVG options object extends `CommonOptions`:
+
+| Option | Default | Rule | Failure |
+| --- | ---: | --- | --- |
+| `maxPixels` | 50 000 000 | pixel count `width * height` (source and resize destination) | `TOO_MANY_PIXELS` |
+| `maxDimension` | 65 535 | width and height per side (source and output) — caps extreme-aspect strips | `INVALID_DIMENSIONS` (`… exceeds maxDimension of 65535 pixels`) |
+| `maxMemoryBytes` | 256 MiB (268 435 456) | estimated peak WASM memory in bytes for the op | `MEMORY_BUDGET_EXCEEDED` |
+
+All three are validated in JS (`undefined` = default, otherwise a finite integer ≥ 1 —
+`0`, `0.5`, negative, `NaN`, `Infinity` throw `INVALID_OPTION`) and enforced again in Rust
+before any allocation. The JS pre-flight mirrors the Rust formulas and rejects over-budget work
+in under a millisecond, **before** pixel bytes are copied into WASM memory.
 
 ```ts
-await encodePng(image, { maxPixels: 4096 * 4096 }); // CodecError: TOO_MANY_PIXELS
+await encodePng(image, { maxPixels: 4096 * 4096 });            // TOO_MANY_PIXELS
+await encodePng(wideStrip, { maxDimension: 65_535 });          // INVALID_DIMENSIONS (default)
+await encodePng(bigImage, { level: 2, maxMemoryBytes: 1 << 28 }); // MEMORY_BUDGET_EXCEEDED
+await encodePng(image, { level: 2, maxMemoryBytes: 1 << 30 }); // 1 GiB budget (Node/desktop)
 ```
+
+Peak-memory estimates (calibrated against `BENCHMARKS.md`; `px` = width×height pixels):
+
+| Operation | Formula |
+| --- | --- |
+| `/avif` | `px * 40 + 16 MiB` |
+| `/png` level 0–1 (streaming) | `px * 16 + 4 MiB` |
+| `/png` level 2–6 (`zopfli`) | `px * 76 + 16 MiB` |
+| `/png` indexed / lossy output | `px * 16 + 4 MiB` |
+| `/resize` sRGB | `(src_px + dst_px) * 8 + 4 MiB` |
+| `/resize` linear light | `(src_px + dst_px) * 16 + tap_bytes + 4 MiB` |
+| `/quantize` | `px * 10 + 4 MiB` |
+| `/jpeg` | `px * 16 + 4 MiB` |
+| `/ops` `blur` / `sharpen` | `px * 28 + 4 MiB` |
+| `/ops` crop / trim / rotate / flip / grayscale | `px * 16 + 4 MiB` |
+| `/ops` composite | `(base_px + overlay_px) * 16 + 4 MiB` |
+| `/ops` ICC → sRGB | `px * 20 + 4 MiB` |
+| `/svg` rasterize | `dst_px * 10 + 4 MiB` |
+
+Example: a 12M-pixel image passes `maxPixels` but PNG `level: 2` needs
+`12M * 76 + 16 MiB ≈ 929 MB` → rejected with `MEMORY_BUDGET_EXCEEDED` in ≈0.2 ms instead
+of an OOM trap. Workers get the same values because `WorkerCodecDescriptor.options` carries
+`maxDimension` / `maxMemoryBytes` and the descriptor `signature` lists them.
+
+`check_dimensions(width, height, maxPixels)` is kept as the cheap 3-argument WASM guard for
+`WorkerCodecDescriptor` compatibility (`guard: 'check_dimensions'`); the full limits run inside
+the Rust entry points (and in the JS wrapper before loading/copying).
+
+The `ops` Gaussian plane keeps ~16 bytes of f32 scratch per source pixel in addition to the
+input/output image (blur at σ ≥ 8 uses two planes). Linear-light resize builds two flat CSR tap
+tables (`starts`, `offsets`, `weights` — 3 allocations per axis, `try_reserve_exact`) and streams
+source rows through a ring buffer of vertical taps; 1080p half-size peaks at 11.9 MB instead of
+59.3 MB, and 1×1 → 65,535×1 stays at ~4.4 MB. The quantizer's fixed histogram grid
+costs ~0.5 MB (opaque) or ~1.3 MB (alpha) up to 16M pixels, its nearest-colour table 32 kB (32³)
+or 64 kB (16⁴) and the Floyd–Steinberg error buffers two rows of 12 bytes per pixel — no
+per-pixel colour map. PNG level 1 streams filtered rows straight into the deflater (no filtered
+image in memory, ≈8.3 MB at 1080p) and borrows the caller's RGBA buffer instead of cloning it:
+measured peak WASM memory 42.5 → 33.9 → 25.6 MB. `BENCHMARKS.md` records the peak
+`memory.buffer.byteLength` for every 1080p case.
 
 The `ops` Gaussian plane keeps ~16 bytes of f32 scratch per source pixel in addition to the
 input/output image (blur at σ ≥ 8 uses two planes) — pick `maxPixels` accordingly on
@@ -846,7 +897,7 @@ npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
 npm run test:rust       # cargo test --workspace  (71 workspace tests + 13 vendored exoquant tests/doctests)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (95 tests, incl. WebGPU probe/fallback mocks and init/module-sharing)
+npm test                # Vitest, Node (100 tests, incl. WebGPU probe/fallback mocks, init/module-sharing and B2/B3 guards)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
 npm run test:webgpu     # builds, then WebGPU accelerator spec (3 tests per browser; Chromium gets --enable-unsafe-webgpu)
 npm run check:size      # brotli budgets
@@ -872,6 +923,7 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | 3.3 | v0.6.0 | Performance pass 2: `wasm-opt -O3` for avif/ops, PNG level 1 streaming `flate2`+`zlib-rs`, SIMD128 quantize LUT / Floyd register diffusion, SIMD128 ops `finish_row` + composite, peak-WASM-memory benchmarks — **done** |
 | 3.4 | v0.6.1 | Memory + free-wins pass: linear-light resize row ring-buffer (peak 59.3 → 11.9 MB, −40% time), PNG RGBA borrow (peak 33.9 → 25.6 MB), `svg` `wasm-opt -O3`, AVIF opaque path verified already automatic in ravif — **done** |
 | 3.5 | v0.6.2 | WorkerPool support: `init(source?)` on every WASM subpath (accepts `WebAssembly.Module`, idempotent + concurrent dedupe), `./wasm/*` (+ `./dist/wasm/*`) package exports — **done** |
+| 3.6 | v0.7.0 | Hardening pass: flat CSR tap table with fallible allocation in linear-light resize (B2); `maxDimension` 65,535 + `maxMemoryBytes` 256 MiB pre-flight guards and `MEMORY_BUDGET_EXCEEDED` across every codec/op (B3) — **done** |
 | 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
 
 ## License

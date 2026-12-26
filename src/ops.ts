@@ -10,6 +10,8 @@
 
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   type BlurOptions,
   type CommonOptions,
   type CompositeGravity,
@@ -32,8 +34,16 @@ import {
 import {
   clampFloat,
   clampInt,
+  estimateOpsBlur,
+  estimateOpsComposite,
+  estimateOpsIcc,
+  estimateOpsSimple,
+  guardDimensions,
+  guardOpLimits,
   loadWasmModule,
   normalizeRgba,
+  resolveMaxDimension,
+  resolveMaxMemoryBytes,
   resolveMaxPixels,
   toCodecError,
   toUint8Array,
@@ -60,19 +70,21 @@ export const OPS_DEFAULTS = {
   tolerance: 0,
   gravity: 'center' as CompositeGravity,
   maxPixels: 50_000_000,
+  maxDimension: DEFAULT_MAX_DIMENSION,
+  maxMemoryBytes: DEFAULT_MAX_MEMORY_BYTES,
 } as const;
 
 /** Positional argument layout of each WASM export. */
 export const OPS_SIGNATURES = {
-  crop: ['rgba', 'width', 'height', 'x', 'y', 'outWidth', 'outHeight', 'maxPixels'],
-  trim: ['rgba', 'width', 'height', 'tolerance', 'maxPixels'],
-  rotate: ['rgba', 'width', 'height', 'degrees', 'maxPixels'],
-  flip: ['rgba', 'width', 'height', 'vertical', 'maxPixels'],
-  composite: ['base', 'baseWidth', 'baseHeight', 'overlay', 'overlayWidth', 'overlayHeight', 'x', 'y', 'opacity', 'maxPixels'],
-  blur: ['rgba', 'width', 'height', 'sigma', 'maxPixels'],
-  sharpen: ['rgba', 'width', 'height', 'sigma', 'amount', 'maxPixels'],
-  grayscale: ['rgba', 'width', 'height', 'maxPixels'],
-  icc: ['rgba', 'width', 'height', 'icc', 'maxPixels'],
+  crop: ['rgba', 'width', 'height', 'x', 'y', 'outWidth', 'outHeight', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  trim: ['rgba', 'width', 'height', 'tolerance', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  rotate: ['rgba', 'width', 'height', 'degrees', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  flip: ['rgba', 'width', 'height', 'vertical', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  composite: ['base', 'baseWidth', 'baseHeight', 'overlay', 'overlayWidth', 'overlayHeight', 'x', 'y', 'opacity', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  blur: ['rgba', 'width', 'height', 'sigma', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  sharpen: ['rgba', 'width', 'height', 'sigma', 'amount', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  grayscale: ['rgba', 'width', 'height', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
+  icc: ['rgba', 'width', 'height', 'icc', 'maxPixels', 'maxDimension', 'maxMemoryBytes'],
 } as const satisfies Record<OpsOperation, readonly string[]>;
 
 /** wasm-bindgen export name for each operation. */
@@ -93,15 +105,15 @@ const OPS_WASM_URL = new URL('./wasm/ops/ops_bg.wasm', import.meta.url);
 
 interface OpsWasm extends WasmGlue {
   check_dimensions(width: number, height: number, maxPixels: number): void;
-  crop_rgba(rgba: Uint8Array, width: number, height: number, x: number, y: number, outWidth: number, outHeight: number, maxPixels: number): Uint8Array;
-  trim_rgba(rgba: Uint8Array, width: number, height: number, tolerance: number, maxPixels: number): Uint8Array;
-  rotate_rgba(rgba: Uint8Array, width: number, height: number, degrees: number, maxPixels: number): Uint8Array;
-  flip_rgba(rgba: Uint8Array, width: number, height: number, vertical: boolean, maxPixels: number): Uint8Array;
-  composite_rgba(base: Uint8Array, baseWidth: number, baseHeight: number, overlay: Uint8Array, overlayWidth: number, overlayHeight: number, x: number, y: number, opacity: number, maxPixels: number): Uint8Array;
-  blur_rgba(rgba: Uint8Array, width: number, height: number, sigma: number, maxPixels: number): Uint8Array;
-  sharpen_rgba(rgba: Uint8Array, width: number, height: number, sigma: number, amount: number, maxPixels: number): Uint8Array;
-  grayscale_rgba(rgba: Uint8Array, width: number, height: number, maxPixels: number): Uint8Array;
-  convert_icc_to_srgb(rgba: Uint8Array, width: number, height: number, icc: Uint8Array, maxPixels: number): Uint8Array;
+  crop_rgba(rgba: Uint8Array, width: number, height: number, x: number, y: number, outWidth: number, outHeight: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  trim_rgba(rgba: Uint8Array, width: number, height: number, tolerance: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  rotate_rgba(rgba: Uint8Array, width: number, height: number, degrees: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  flip_rgba(rgba: Uint8Array, width: number, height: number, vertical: boolean, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  composite_rgba(base: Uint8Array, baseWidth: number, baseHeight: number, overlay: Uint8Array, overlayWidth: number, overlayHeight: number, x: number, y: number, opacity: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  blur_rgba(rgba: Uint8Array, width: number, height: number, sigma: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  sharpen_rgba(rgba: Uint8Array, width: number, height: number, sigma: number, amount: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  grayscale_rgba(rgba: Uint8Array, width: number, height: number, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
+  convert_icc_to_srgb(rgba: Uint8Array, width: number, height: number, icc: Uint8Array, maxPixels: number, maxDimension: number, maxMemoryBytes: number): Uint8Array;
 }
 
 function loadOps(options: WasmLoadOptions = {}): Promise<OpsWasm> {
@@ -206,10 +218,16 @@ export async function cropRgba(
     );
   }
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsSimple(width * height), maxPixels, maxDimension, maxMemoryBytes);
+  guardDimensions(outW, outH, maxPixels, maxDimension);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    const out = wasm.crop_rgba(rgba, width, height, x, y, outW, outH, maxPixels);
+    const out = wasm.crop_rgba(
+      rgba, width, height, x, y, outW, outH, maxPixels, maxDimension, maxMemoryBytes,
+    );
     return { rgba: out, width: outW, height: outH };
   } catch (error) {
     throw toCodecError(error);
@@ -227,10 +245,15 @@ export async function trimRgba(
   const { rgba, width, height } = normalizeRgba(image);
   const tolerance = clampInt(options.tolerance ?? OPS_DEFAULTS.tolerance, 0, 255, 'tolerance');
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsSimple(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    const packed = wasm.trim_rgba(rgba, width, height, tolerance, maxPixels);
+    const packed = wasm.trim_rgba(
+      rgba, width, height, tolerance, maxPixels, maxDimension, maxMemoryBytes,
+    );
     if (packed.length < 16) {
       throw new CodecError('ENCODE_FAILED', `trim returned a ${packed.length}-byte buffer`);
     }
@@ -257,10 +280,15 @@ export async function rotateRgba(
   }
   const swap = degrees !== 180;
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsSimple(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    const out = wasm.rotate_rgba(rgba, width, height, degrees, maxPixels);
+    const out = wasm.rotate_rgba(
+      rgba, width, height, degrees, maxPixels, maxDimension, maxMemoryBytes,
+    );
     return { rgba: out, width: swap ? height : width, height: swap ? width : height };
   } catch (error) {
     throw toCodecError(error);
@@ -275,10 +303,19 @@ export async function flipRgba(
   const { rgba, width, height } = normalizeRgba(image);
   const vertical = resolveAxis(options) === 'vertical';
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsSimple(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    return { rgba: wasm.flip_rgba(rgba, width, height, vertical, maxPixels), width, height };
+    return {
+      rgba: wasm.flip_rgba(
+        rgba, width, height, vertical, maxPixels, maxDimension, maxMemoryBytes,
+      ),
+      width,
+      height,
+    };
   } catch (error) {
     throw toCodecError(error);
   }
@@ -305,11 +342,25 @@ export async function compositeRgba(
   const { x, y } = resolveGravity(b.width, b.height, o.width, o.height, options);
   const opacity = clampFloat(options.opacity ?? OPS_DEFAULTS.opacity, 0, 1, 'opacity');
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(
+    b.width,
+    b.height,
+    estimateOpsComposite(b.width * b.height, o.width * o.height),
+    maxPixels,
+    maxDimension,
+    maxMemoryBytes,
+  );
+  guardDimensions(o.width, o.height, maxPixels, maxDimension);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(b.width, b.height, maxPixels);
     wasm.check_dimensions(o.width, o.height, maxPixels);
-    const out = wasm.composite_rgba(b.rgba, b.width, b.height, o.rgba, o.width, o.height, x, y, opacity, maxPixels);
+    const out = wasm.composite_rgba(
+      b.rgba, b.width, b.height, o.rgba, o.width, o.height, x, y, opacity, maxPixels,
+      maxDimension, maxMemoryBytes,
+    );
     return { rgba: out, width: b.width, height: b.height };
   } catch (error) {
     throw toCodecError(error);
@@ -324,10 +375,19 @@ export async function blurRgba(
   const { rgba, width, height } = normalizeRgba(image);
   const sigma = clampFloat(options?.sigma as number, 0, OPS_MAX_SIGMA, 'sigma');
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsBlur(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    return { rgba: wasm.blur_rgba(rgba, width, height, sigma, maxPixels), width, height };
+    return {
+      rgba: wasm.blur_rgba(
+        rgba, width, height, sigma, maxPixels, maxDimension, maxMemoryBytes,
+      ),
+      width,
+      height,
+    };
   } catch (error) {
     throw toCodecError(error);
   }
@@ -342,10 +402,19 @@ export async function sharpenRgba(
   const sigma = clampFloat(options.sigma ?? OPS_DEFAULTS.sharpenSigma, 0.1, OPS_MAX_SHARPEN_SIGMA, 'sigma');
   const amount = clampFloat(options.amount ?? OPS_DEFAULTS.sharpenAmount, 0, OPS_MAX_SHARPEN_AMOUNT, 'amount');
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsBlur(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    return { rgba: wasm.sharpen_rgba(rgba, width, height, sigma, amount, maxPixels), width, height };
+    return {
+      rgba: wasm.sharpen_rgba(
+        rgba, width, height, sigma, amount, maxPixels, maxDimension, maxMemoryBytes,
+      ),
+      width,
+      height,
+    };
   } catch (error) {
     throw toCodecError(error);
   }
@@ -358,10 +427,19 @@ export async function grayscaleRgba(
 ): Promise<Uint8RgbaImage> {
   const { rgba, width, height } = normalizeRgba(image);
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsSimple(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    return { rgba: wasm.grayscale_rgba(rgba, width, height, maxPixels), width, height };
+    return {
+      rgba: wasm.grayscale_rgba(
+        rgba, width, height, maxPixels, maxDimension, maxMemoryBytes,
+      ),
+      width,
+      height,
+    };
   } catch (error) {
     throw toCodecError(error);
   }
@@ -388,10 +466,15 @@ export async function convertIccToSrgb(
     );
   }
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  guardOpLimits(width, height, estimateOpsIcc(width * height), maxPixels, maxDimension, maxMemoryBytes);
   const wasm = await loadOps(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    const out = wasm.convert_icc_to_srgb(rgba, width, height, bytes, maxPixels);
+    const out = wasm.convert_icc_to_srgb(
+      rgba, width, height, bytes, maxPixels, maxDimension, maxMemoryBytes,
+    );
     return { rgba: out, width, height };
   } catch (error) {
     throw toCodecError(error);
@@ -416,7 +499,9 @@ export function opsCodec(
     );
   }
   const maxPixels = resolveMaxPixels(options.maxPixels);
-  let resolved: OpsDescriptorOptions;
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
+  let resolved: Omit<OpsDescriptorOptions, 'maxDimension' | 'maxMemoryBytes'>;
   switch (operation) {
     case 'crop':
       resolved = { x: options.x ?? 0, y: options.y ?? 0, outWidth: 0, outHeight: 0, maxPixels };
@@ -457,6 +542,7 @@ export function opsCodec(
     default:
       resolved = { maxPixels };
   }
+  const fullOptions: OpsDescriptorOptions = { ...resolved, maxDimension, maxMemoryBytes };
   return {
     kind: 'worker-wasm',
     format: 'rgba',
@@ -466,13 +552,12 @@ export function opsCodec(
     entry,
     guard: 'check_dimensions',
     signature: [...signature],
-    options: resolved,
+    options: fullOptions,
   };
 }
 
 /** Options accepted by `opsCodec()` — the per-operation defaults plus load options. */
-export interface OpsDescriptorInput extends WasmLoadOptions {
-  maxPixels?: number;
+export interface OpsDescriptorInput extends CommonOptions, WasmLoadOptions {
   sigma?: number;
   amount?: number;
   degrees?: 90 | 180 | 270;

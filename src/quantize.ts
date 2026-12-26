@@ -14,6 +14,8 @@
 
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   DEFAULT_MAX_PIXELS,
   type QuantizeDither,
   type QuantizeEncodeOptions,
@@ -26,8 +28,12 @@ import {
 } from './types.js';
 import {
   clampInt,
+  estimateQuantize,
+  guardOpLimits,
   loadWasmModule,
   normalizeRgba,
+  resolveMaxDimension,
+  resolveMaxMemoryBytes,
   resolveMaxPixels,
   toCodecError,
   type WasmGlue,
@@ -48,6 +54,8 @@ export const QUANTIZE_DEFAULTS = {
   colors: 256,
   dither: 'floyd-steinberg',
   maxPixels: DEFAULT_MAX_PIXELS,
+  maxDimension: DEFAULT_MAX_DIMENSION,
+  maxMemoryBytes: DEFAULT_MAX_MEMORY_BYTES,
 } as const;
 
 /** Positional argument layout of the `quantize_rgba` WASM export. */
@@ -58,6 +66,8 @@ export const QUANTIZE_SIGNATURE = [
   'maxColors',
   'dither',
   'maxPixels',
+  'maxDimension',
+  'maxMemoryBytes',
 ] as const;
 
 const QUANTIZE_GLUE_URL = new URL('./wasm/quantize/quantize.js', import.meta.url);
@@ -68,6 +78,8 @@ export interface QuantizeDescriptorOptions {
   colors: number;
   dither: number;
   maxPixels: number;
+  maxDimension: number;
+  maxMemoryBytes: number;
 }
 
 interface QuantizeWasm extends WasmGlue {
@@ -79,6 +91,8 @@ interface QuantizeWasm extends WasmGlue {
     maxColors: number,
     dither: number,
     maxPixels: number,
+    maxDimension: number,
+    maxMemoryBytes: number,
   ): Uint8Array;
 }
 
@@ -208,13 +222,18 @@ export async function quantizeRgba(
 ): Promise<QuantizedImage> {
   const { rgba, width, height } = normalizeRgba(image);
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
   const colors = resolveColors(options.colors);
   const dither = resolveDither(options.dither);
+  guardOpLimits(width, height, estimateQuantize(width * height), maxPixels, maxDimension, maxMemoryBytes);
 
   const wasm = await loadQuantize(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    const packed = wasm.quantize_rgba(rgba, width, height, colors, dither, maxPixels);
+    const packed = wasm.quantize_rgba(
+      rgba, width, height, colors, dither, maxPixels, maxDimension, maxMemoryBytes,
+    );
     return unpackQuantized(packed, width, height);
   } catch (error) {
     throw toCodecError(error);
@@ -238,6 +257,8 @@ export function quantizeCodec(
       colors: resolveColors(options.colors),
       dither: resolveDither(options.dither),
       maxPixels: resolveMaxPixels(options.maxPixels),
+      maxDimension: resolveMaxDimension(options.maxDimension),
+      maxMemoryBytes: resolveMaxMemoryBytes(options.maxMemoryBytes),
     },
   };
 }

@@ -13,6 +13,8 @@
 
 import {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   DEFAULT_MAX_PIXELS,
   type IndexedPngImage,
   type PngCallOptions,
@@ -25,10 +27,15 @@ import {
 } from './types.js';
 import {
   clampInt,
+  estimatePng,
+  estimatePngIndexed,
+  guardOpLimits,
   isIndexedImage,
   loadWasmModule,
   normalizeIndexed,
   normalizeRgba,
+  resolveMaxDimension,
+  resolveMaxMemoryBytes,
   resolveMaxPixels,
   toCodecError,
   type WasmGlue,
@@ -45,10 +52,20 @@ export const PNG_DEFAULTS = {
   // zopfli (seconds to ~12 s for 1080p).
   level: 1,
   maxPixels: DEFAULT_MAX_PIXELS,
-} as const satisfies { level: number; maxPixels: number };
+  maxDimension: DEFAULT_MAX_DIMENSION,
+  maxMemoryBytes: DEFAULT_MAX_MEMORY_BYTES,
+} as const satisfies { level: number; maxPixels: number; maxDimension: number; maxMemoryBytes: number };
 
 /** Positional argument layout of the `encode_png` WASM export. */
-export const PNG_SIGNATURE = ['rgba', 'width', 'height', 'level', 'maxPixels'] as const;
+export const PNG_SIGNATURE = [
+  'rgba',
+  'width',
+  'height',
+  'level',
+  'maxPixels',
+  'maxDimension',
+  'maxMemoryBytes',
+] as const;
 
 /** Positional argument layout of the `encode_png_indexed` WASM export. */
 export const PNG_INDEXED_SIGNATURE = [
@@ -58,6 +75,8 @@ export const PNG_INDEXED_SIGNATURE = [
   'height',
   'level',
   'maxPixels',
+  'maxDimension',
+  'maxMemoryBytes',
 ] as const;
 
 /** Palette-mode default: 256 colours when `colors` is omitted (0 also means 256). */
@@ -74,6 +93,8 @@ interface PngWasm extends WasmGlue {
     height: number,
     level: number,
     maxPixels: number,
+    maxDimension: number,
+    maxMemoryBytes: number,
   ): Uint8Array;
   encode_png_indexed(
     indices: Uint8Array,
@@ -82,6 +103,8 @@ interface PngWasm extends WasmGlue {
     height: number,
     level: number,
     maxPixels: number,
+    maxDimension: number,
+    maxMemoryBytes: number,
   ): Uint8Array;
 }
 
@@ -135,12 +158,16 @@ export async function encodePng(
       colors: options.colors,
       dither: options.dither,
       maxPixels: options.maxPixels,
+      maxDimension: options.maxDimension,
+      maxMemoryBytes: options.maxMemoryBytes,
       wasm: options.quantizeWasm,
       glueUrl: options.quantizeGlueUrl,
     });
     return encodePngIndexed(quantized, {
       level: options.level,
       maxPixels: options.maxPixels,
+      maxDimension: options.maxDimension,
+      maxMemoryBytes: options.maxMemoryBytes,
       wasm: options.wasm,
       glueUrl: options.glueUrl,
     });
@@ -148,12 +175,17 @@ export async function encodePng(
 
   const { rgba, width, height } = normalizeRgba(image);
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
   const level = resolveLevel(options.level);
+  guardOpLimits(
+    width, height, estimatePng(width * height, level), maxPixels, maxDimension, maxMemoryBytes,
+  );
 
   const wasm = await loadPng(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    return wasm.encode_png(rgba, width, height, level, maxPixels);
+    return wasm.encode_png(rgba, width, height, level, maxPixels, maxDimension, maxMemoryBytes);
   } catch (error) {
     throw toCodecError(error);
   }
@@ -176,12 +208,19 @@ export async function encodePngIndexed(
 ): Promise<Uint8Array> {
   const { indices, palette, width, height } = normalizeIndexed(image);
   const maxPixels = resolveMaxPixels(options.maxPixels);
+  const maxDimension = resolveMaxDimension(options.maxDimension);
+  const maxMemoryBytes = resolveMaxMemoryBytes(options.maxMemoryBytes);
   const level = resolveLevel(options.level);
+  guardOpLimits(
+    width, height, estimatePngIndexed(width * height), maxPixels, maxDimension, maxMemoryBytes,
+  );
 
   const wasm = await loadPng(options);
   try {
     wasm.check_dimensions(width, height, maxPixels);
-    return wasm.encode_png_indexed(indices, palette, width, height, level, maxPixels);
+    return wasm.encode_png_indexed(
+      indices, palette, width, height, level, maxPixels, maxDimension, maxMemoryBytes,
+    );
   } catch (error) {
     throw toCodecError(error);
   }
@@ -205,7 +244,12 @@ export function createPngEncoder(defaults: PngCallOptions = {}): PngEncoder {
  */
 export function pngCodec(
   options: PngCodecOptions = {},
-): WorkerCodecDescriptor<{ level: number; maxPixels: number }> {
+): WorkerCodecDescriptor<{
+  level: number;
+  maxPixels: number;
+  maxDimension: number;
+  maxMemoryBytes: number;
+}> {
   const level = resolveLevel(options.level);
   const maxPixels = resolveMaxPixels(options.maxPixels);
   return {
@@ -217,7 +261,12 @@ export function pngCodec(
     entry: options.indexed ? 'encode_png_indexed' : 'encode_png',
     guard: 'check_dimensions',
     signature: [...(options.indexed ? PNG_INDEXED_SIGNATURE : PNG_SIGNATURE)],
-    options: { level, maxPixels },
+    options: {
+      level,
+      maxPixels,
+      maxDimension: resolveMaxDimension(options.maxDimension),
+      maxMemoryBytes: resolveMaxMemoryBytes(options.maxMemoryBytes),
+    },
   };
 }
 
