@@ -70,7 +70,7 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 | Implementation | browser native | C/C++ via Emscripten | pure Rust + wasm-bindgen |
 | License | browser | Apache-2.0 | MIT |
 | Subpath tree-shaking | — | ✅ per format | ✅ per format |
-| WASM size (brotli) | — | packed binary per codec (see npm) | 18–248 kB per codec (table below) |
+| WASM size (brotli) | — | packed binary per codec (see npm) | 18–249 kB per codec (table below) |
 | npm unpacked size (all subpaths) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **2.6 MB** (avif + png + jpeg + resize + quantize + ops + svg + pipeline, 993 kB tarball) |
 
 Numbers for the other libraries come from the npm registry (`dist.unpackedSize`, Dec 2026) — they
@@ -80,13 +80,13 @@ change over time; ours are reproduced by `npm run check:size`.
 
 | Subpath     | WASM (raw) | WASM (brotli) | Budget | Status |
 | ----------- | ---------: | ------------: | -----: | ------ |
-| `/avif`     |   978.0 kB |      270.8 kB | 650 kB | ok     |
-| `/png`      |   246.7 kB |       99.1 kB | 140 kB | ok     |
-| `/jpeg`     |    46.8 kB |       18.4 kB |  95 kB | ok     |
-| `/resize`   |    69.8 kB |       25.6 kB | 110 kB | ok     |
-| `/quantize` |    74.5 kB |       24.9 kB |  65 kB | ok     |
-| `/ops`      |   250.7 kB |       98.1 kB | 170 kB | ok     |
-| `/svg`      |   762.2 kB |      248.0 kB | 460 kB | ok     |
+| `/avif`     |   979.0 kB |      270.9 kB | 650 kB | ok     |
+| `/png`      |   248.1 kB |       99.5 kB | 140 kB | ok     |
+| `/jpeg`     |    47.8 kB |       18.6 kB |  95 kB | ok     |
+| `/resize`   |    73.4 kB |       26.9 kB | 110 kB | ok     |
+| `/quantize` |    75.5 kB |       25.4 kB |  65 kB | ok     |
+| `/ops`      |   253.9 kB |       98.8 kB | 170 kB | ok     |
+| `/svg`      |   763.2 kB |      248.6 kB | 460 kB | ok     |
 | `/webgpu`   | — (pure TS + WGSL strings) | 7.8 kB | 10 kB | ok     |
 
 Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after
