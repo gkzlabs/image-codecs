@@ -20,7 +20,7 @@ crate-type = ["cdylib", "rlib"]
 image-codecs-common.workspace = true
 wasm-bindgen.workspace = true
 crc32fast = { version = "1.4", default-features = false }
-miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 
 [dev-dependencies]
