@@ -1,0 +1,212 @@
+/**
+ * Browser tests — a real browser loads `dist/` over HTTP as native ES modules
+ * (no bundler in the way), encodes a canvas `ImageData`, and decodes the result
+ * back with `createImageBitmap`.
+ *
+ * The page also exercises:
+ * * CSP: only `script-src 'self' 'wasm-unsafe-eval'` — no `'unsafe-eval'`, so
+ *   any glue that used `new Function` (Emscripten) would fail here.
+ * * Web Worker: a `WebAssembly.Module` compiled on the main thread is handed to
+ *   a worker and used for encoding there (the `WorkerPool` contract).
+ *
+ * Page-side code lives in `tests/fixtures/harness.js` (plain JS, loaded as a
+ * classic script) so nothing in it is touched by the test runner's transform.
+ *
+ * Run: `npm run test:browser` (builds first). Browser selection:
+ *   PW_BROWSER=chromium|firefox|webkit   (default chromium)
+ *   PW_CHANNEL=chrome                    (optional, use an installed Chrome)
+ */
+
+import { createServer, type Server } from 'node:http';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { chromium, firefox, webkit, type Browser, type Page } from 'playwright-core';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.json': 'application/json',
+};
+
+const PAGE = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:"
+    />
+    <title>image-codecs browser test</title>
+  </head>
+  <body>
+    <p id="status">ready</p>
+    <script src="/tests/fixtures/harness.js"></script>
+  </body>
+</html>`;
+
+let server: Server;
+let baseUrl = '';
+let browser: Browser;
+let page: Page;
+const pageErrors: string[] = [];
+
+function startServer(): Promise<string> {
+  return new Promise((resolveUrl) => {
+    server = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        const pathname = decodeURIComponent(url.pathname);
+        if (pathname === '/' || pathname === '/index.html') {
+          res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
+          res.end(PAGE);
+          return;
+        }
+        if (pathname === '/favicon.ico') {
+          res.writeHead(204).end();
+          return;
+        }
+        const file = join(root, normalize(pathname));
+        if (!file.startsWith(root)) {
+          res.writeHead(403).end('forbidden');
+          return;
+        }
+        const data = await readFile(file);
+        res.writeHead(200, {
+          'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+          'cache-control': 'no-store',
+        });
+        res.end(data);
+      } catch {
+        res.writeHead(404).end('not found');
+      }
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      resolveUrl(`http://127.0.0.1:${port}`);
+    });
+  });
+}
+
+async function launchBrowser(): Promise<Browser> {
+  const wanted = (process.env.PW_BROWSER ?? 'chromium').toLowerCase();
+  const engines = { chromium, firefox, webkit } as const;
+  const engine = engines[wanted as keyof typeof engines] ?? chromium;
+  const attempts: Array<Record<string, unknown>> = [];
+  if (wanted === 'chromium') {
+    if (process.env.PW_CHANNEL) attempts.push({ channel: process.env.PW_CHANNEL });
+    attempts.push({});
+    attempts.push({ channel: 'chrome' });
+  } else {
+    attempts.push({});
+  }
+  let lastError: unknown;
+  for (const options of attempts) {
+    try {
+      return await engine.launch(options);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`could not launch ${wanted}: ${String(lastError)}`);
+}
+
+beforeAll(async () => {
+  const built = existsSync(join(root, 'dist', 'index.js')) &&
+    existsSync(join(root, 'dist', 'wasm', 'avif', 'avif_bg.wasm'));
+  if (!built) {
+    throw new Error('dist/ is missing — run `npm run build` first (test:browser does it)');
+  }
+  baseUrl = await startServer();
+  browser = await launchBrowser();
+  page = await browser.newPage();
+  page.on('pageerror', (error) => pageErrors.push(String(error)));
+  page.on('console', (message) => {
+    if (message.type() === 'error') pageErrors.push(message.text());
+  });
+  await page.goto(baseUrl, { waitUntil: 'load' });
+  await page.waitForFunction(() => typeof (window as { harness?: unknown }).harness === 'object');
+});
+
+afterAll(async () => {
+  await browser?.close();
+  await new Promise<void>((done) => (server ? server.close(() => done()) : done()));
+});
+
+/** Call a method on `window.harness` in the page. */
+function harness<T>(method: string): Promise<T> {
+  return page.evaluate(`window.harness.${method}()`) as Promise<T>;
+}
+
+describe('browser: encode → decode round-trip', () => {
+  it('encodes ImageData to AVIF, PNG and JPEG and decodes them back', async () => {
+    const result = await harness<{
+      outputs: Record<string, { bytes: number[]; size: number }>;
+      decoded: Record<string, { width: number; height: number }>;
+      pngMaxDiff: number;
+      source: { width: number; height: number };
+    }>('roundTrip');
+
+    expect(Buffer.from(result.outputs.avif.bytes).subarray(4, 8).toString('latin1')).toBe('ftyp');
+    expect(Buffer.from(result.outputs.avif.bytes).subarray(8, 12).toString('latin1')).toBe('avif');
+    expect(result.outputs.png.bytes.slice(0, 8)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(result.outputs.jpeg.bytes.slice(0, 3)).toEqual([0xff, 0xd8, 0xff]);
+
+    for (const name of ['avif', 'png', 'jpeg']) {
+      expect(result.decoded[name]).toEqual(result.source);
+      expect(result.outputs[name].size).toBeGreaterThan(100);
+    }
+    expect(result.pngMaxDiff).toBe(0);
+  }, 120_000);
+
+  it('resizes ImageData with Lanczos3 (sRGB and linear light)', async () => {
+    const result = await harness<{
+      srgb: { width: number; height: number; bytes: number; firstPixel: number[]; lastPixel: number[] };
+      linear: { width: number; height: number; bytes: number };
+      linearFirst: number[];
+    }>('resize');
+
+    expect(result.srgb).toMatchObject({ width: 40, height: 20, bytes: 40 * 20 * 4 });
+    expect(result.linear).toMatchObject({ width: 40, height: 20, bytes: 40 * 20 * 4 });
+    expect(result.srgb.firstPixel[0]).toBeLessThan(12);
+    expect(result.srgb.lastPixel[0]).toBeGreaterThan(243);
+    expect(result.srgb.lastPixel[1]).toBeGreaterThan(243);
+    expect(result.srgb.lastPixel[3]).toBe(255);
+  }, 60_000);
+
+  it('runs inside a Web Worker with a shared WebAssembly.Module', async () => {
+    const result = await harness<{ magic?: number[]; size?: number; error?: string }>('worker');
+    expect(result.error).toBeUndefined();
+    expect(result.magic).toEqual([0xff, 0xd8, 0xff]);
+    expect(result.size).toBeGreaterThan(50);
+  }, 60_000);
+});
+
+describe('browser: API contracts', () => {
+  it('rejects oversized images with TOO_MANY_PIXELS', async () => {
+    const result = await harness<{ ok: boolean; name?: string; code?: string }>('guard');
+    expect(result).toEqual({ ok: false, name: 'CodecError', code: 'TOO_MANY_PIXELS' });
+  });
+
+  it('createCodecs() is lazy and standalone encoders keep their metadata', async () => {
+    const lazy = await harness<{ before: string[]; afterPng: string[]; afterResize: string[] }>('lazyRegistry');
+    expect(lazy.before).toEqual([]);
+    expect(lazy.afterPng).toEqual(['png']);
+    expect(lazy.afterResize).toEqual(['png', 'rgba']);
+
+    const standalone = await harness<{ format: string; mimeType: string; magic: number[] }>('standaloneEncoder');
+    expect(standalone).toMatchObject({ format: 'jpeg', mimeType: 'image/jpeg' });
+    expect(standalone.magic).toEqual([0xff, 0xd8, 0xff]);
+  });
+
+  it('ran without any page errors (CSP compliant)', () => {
+    expect(pageErrors).toEqual([]);
+  });
+});

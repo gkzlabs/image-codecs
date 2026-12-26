@@ -1,0 +1,9 @@
+node_modules/
+dist/
+src/wasm/
+target/
+.tsbuild-test/
+*.tgz
+.DS_Store
+.vitest/
+coverage/

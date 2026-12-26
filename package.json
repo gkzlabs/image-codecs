@@ -1,0 +1,92 @@
+{
+  "name": "@gkzlabs/image-codecs",
+  "version": "0.1.0",
+  "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG) and high-quality resizer. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
+  "author": "GKzLabs",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gkzlabs/image-codecs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gkzlabs/image-codecs/issues"
+  },
+  "homepage": "https://github.com/gkzlabs/image-codecs#readme",
+  "keywords": [
+    "image-codecs",
+    "wasm",
+    "webassembly",
+    "simd128",
+    "rust",
+    "avif",
+    "png",
+    "jpeg",
+    "resize",
+    "lanczos3",
+    "image-compression",
+    "zero-dependencies",
+    "typescript"
+  ],
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./avif": {
+      "types": "./dist/avif.d.ts",
+      "default": "./dist/avif.js"
+    },
+    "./png": {
+      "types": "./dist/png.d.ts",
+      "default": "./dist/png.js"
+    },
+    "./jpeg": {
+      "types": "./dist/jpeg.d.ts",
+      "default": "./dist/jpeg.js"
+    },
+    "./resize": {
+      "types": "./dist/resize.d.ts",
+      "default": "./dist/resize.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:ts": "tsc -p tsconfig.json",
+    "build:assets": "node scripts/copy-assets.mjs",
+    "build": "npm run build:ts && npm run build:assets",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:rust": "cargo test --workspace",
+    "test:browser": "npm run build && vitest run --config vitest.browser.config.ts",
+    "check:size": "node scripts/check-size.mjs",
+    "check:package": "publint && attw --pack . --profile esm-only"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@types/node": "^22.20.8",
+    "playwright-core": "1.65.0",
+    "publint": "^0.3.25",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.0"
+  }
+}

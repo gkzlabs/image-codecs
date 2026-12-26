@@ -1,0 +1,21 @@
+[package]
+name = "image-codecs-avif"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "AVIF encoder (ravif/rav1e) for @gkzlabs/image-codecs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+image-codecs-common.workspace = true
+wasm-bindgen.workspace = true
+ravif = { version = "0.13.0", default-features = false }
+rgb = { version = "0.8.53", default-features = false, features = ["as-bytes"] }
+
+[features]
+default = []

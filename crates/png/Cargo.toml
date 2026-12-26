@@ -1,0 +1,32 @@
+[package]
+name = "image-codecs-png"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Pure Rust PNG encoder (adaptive filters + miniz/zopfli) for @gkzlabs/image-codecs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# NOTE: oxipng cannot be used here — it hard-depends on `libdeflater`, which
+# compiles C sources (libdeflate) and therefore cannot target
+# wasm32-unknown-unknown. This crate reproduces the parts of oxipng that can be
+# done in pure Rust: safe chunk stripping (we only ever emit IHDR/sRGB/IDAT/IEND),
+# lossless color-type reduction, adaptive row filters and zopfli deflate.
+[dependencies]
+image-codecs-common.workspace = true
+wasm-bindgen.workspace = true
+crc32fast = { version = "1.4", default-features = false }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
+
+[dev-dependencies]
+# Test-only: decode our own output to prove lossless round-trips. Never linked
+# into the WASM artifact.
+png = { version = "0.18.1", default-features = false }
+
+[features]
+default = []

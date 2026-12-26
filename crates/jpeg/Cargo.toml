@@ -1,0 +1,20 @@
+[package]
+name = "image-codecs-jpeg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "JPEG encoder (jpeg-encoder) for @gkzlabs/image-codecs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+image-codecs-common.workspace = true
+wasm-bindgen.workspace = true
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+
+[features]
+default = []

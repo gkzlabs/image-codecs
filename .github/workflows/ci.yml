@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (fmt + tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --release
+
+  build:
+    name: WASM build + Node + package gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install wasm-pack + binaryen
+        run: |
+          curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+          wasm-pack --version
+          wasm-opt --version
+      - run: npm ci
+      - name: Build WASM (wasm-pack + wasm-opt -Oz)
+        run: npm run build:wasm
+      - name: Size budget (brotli per codec)
+        run: npm run check:size
+      - name: Build TypeScript + copy WASM assets
+        run: npm run build
+      - name: Typecheck
+        run: npm run typecheck && npm run typecheck:test
+      - name: Node tests (Vitest, fs.readFile BufferSource)
+        run: npm test
+      - name: Package gates (publint + attw)
+        run: npm run check:package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  browser:
+    name: Browser (Playwright, ${{ matrix.browser }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Install Playwright browsers
+        run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - name: Browser tests
+        env:
+          PW_BROWSER: ${{ matrix.browser }}
+        run: npx vitest run --config vitest.browser.config.ts

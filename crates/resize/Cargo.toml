@@ -1,0 +1,23 @@
+[package]
+name = "image-codecs-resize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "High-quality RGBA resizer (fast_image_resize SIMD) for @gkzlabs/image-codecs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+image-codecs-common.workspace = true
+wasm-bindgen.workspace = true
+# `only_u8x4` keeps the artifact at ~25 kB brotli instead of ~266 kB: without it
+# fast_image_resize monomorphises the full SIMD pipeline for U8/U16/I32/F32 x1..x4.
+# The linear-light pipeline therefore lives in `src/linear.rs` (our own f32 code).
+fast_image_resize = { version = "6.2.0", default-features = false, features = ["std", "only_u8x4"] }
+
+[features]
+default = []
