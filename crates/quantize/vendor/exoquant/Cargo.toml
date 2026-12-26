@@ -1,0 +1,15 @@
+[package]
+name = "exoquant"
+version = "0.2.1"
+authors = ["Dennis Ranke <dennis.ranke@gmail.com>"]
+description = "Very high quality image quantization (vendored: deterministic histogram)"
+keywords = ["quantization", "palette"]
+license = "MIT"
+repository = "https://github.com/exoticorn/exoquant-rs"
+edition = "2015"
+
+# Vendored from exoquant 0.2.0 (crates.io, MIT) for @gkzlabs/image-codecs.
+# Patch: `Histogram` uses a `BTreeMap` instead of a `HashMap` (plus `Ord` on
+# `Color`) so quantization is deterministic — the same pixels always produce the
+# same palette, indices and bytes. Upstream also drops the `random-sample`
+# feature and dev-dependencies here; no other logic changed.

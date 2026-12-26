@@ -8,6 +8,13 @@
 //! 4. DEFLATE: `miniz_oxide` for level 0..=1, `zopfli` for level 2..=6
 //! 5. assemble PNG: signature + IHDR + sRGB + IDAT + IEND (no ancillary junk is
 //!    ever written, which is the `StripChunks::Safe` behaviour of oxipng)
+//!
+//! `encode_png_indexed_native` writes an indexed-colour PNG (color type 3):
+//! 1-bit / 2-bit / 4-bit / 8-bit packed indices chosen from the palette size,
+//! `PLTE` RGB entries, `tRNS` alpha entries (trimmed to the last non-opaque
+//! entry, omitted when every colour is opaque), and the same filter/deflate
+//! pipeline as the RGBA encoder. It pairs with `crates/quantize` for
+//! TinyPNG-style lossy palettes.
 
 use image_codecs_common::{validate_rgba, CodecError};
 use std::num::NonZeroU64;
@@ -255,6 +262,156 @@ pub fn encode_png(
     encode_png_native(rgba, width, height, level, max_pixels).map_err(|e| JsValue::from_str(&e))
 }
 
+/// Smallest PNG bit depth that can address `entries` palette colours.
+fn bit_depth_for(entries: usize) -> u8 {
+    if entries <= 2 {
+        1
+    } else if entries <= 4 {
+        2
+    } else if entries <= 16 {
+        4
+    } else {
+        8
+    }
+}
+
+/// Pack one index per pixel into PNG scanline bytes (MSB first, rows padded to
+/// a byte boundary). Returns `(packed_rows, row_bytes)`.
+fn pack_indices(indices: &[u8], width: usize, height: usize, bit_depth: u8) -> (Vec<u8>, usize) {
+    let row_bytes = (width * bit_depth as usize).div_ceil(8);
+    if bit_depth == 8 {
+        return (indices.to_vec(), row_bytes);
+    }
+    let per_byte = 8 / bit_depth as usize;
+    let mask = (1u16 << bit_depth) - 1;
+    let mut out = vec![0u8; row_bytes * height];
+    for y in 0..height {
+        for x in 0..width {
+            let value = indices[y * width + x] as u16 & mask;
+            let shift = 8 - bit_depth as usize * (x % per_byte + 1);
+            out[y * row_bytes + x / per_byte] |= (value as u8) << shift;
+        }
+    }
+    (out, row_bytes)
+}
+
+/// Encode indexed (palette) pixels as a PNG (color type 3).
+///
+/// * `indices` — one palette index per pixel, row-major (`width * height` bytes)
+/// * `palette_rgba` — RGBA8 palette entries (`4 * n` bytes, `1..=256` entries)
+/// * `level` — 0..=6, same meaning as [`encode_png_native`]
+/// * `max_pixels` — `0` means the default guard of 50_000_000 pixels
+///
+/// Bit depth is chosen from the palette size (1 / 2 / 4 / 8 bits per pixel).
+/// `PLTE` holds the RGB entries; `tRNS` is written only when some entry has
+/// alpha < 255 and is trimmed to the last such entry (PNG spec: omitted
+/// trailing entries are opaque).
+pub fn encode_png_indexed_native(
+    indices: &[u8],
+    palette_rgba: &[u8],
+    width: u32,
+    height: u32,
+    level: u8,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    image_codecs_common::validate_dimensions(width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+
+    let pixels = (width as usize) * (height as usize);
+    if indices.len() != pixels {
+        return Err(format!(
+            "{}: indices length must equal width * height ({width}x{height} = {pixels} bytes), got {}",
+            CodecError::BufferLengthMismatch.code(),
+            indices.len()
+        ));
+    }
+    if palette_rgba.len() % 4 != 0 {
+        return Err(format!(
+            "{}: palette length must be a multiple of 4 (RGBA entries), got {} bytes",
+            CodecError::BufferLengthMismatch.code(),
+            palette_rgba.len()
+        ));
+    }
+    let entries = palette_rgba.len() / 4;
+    if entries == 0 || entries > 256 {
+        return Err(format!(
+            "{}: palette must contain 1..=256 RGBA entries, got {entries}",
+            CodecError::UnsupportedOption.code()
+        ));
+    }
+    let mut max_index = 0u8;
+    for &index in indices {
+        if index as usize >= entries {
+            return Err(format!(
+                "{}: palette index {index} is out of range for {entries} palette entries",
+                CodecError::UnsupportedOption.code()
+            ));
+        }
+        max_index = max_index.max(index);
+    }
+
+    // The palette may contain entries no pixel references; trim the trailing
+    // unused ones so PLTE / tRNS stay as small as possible.
+    let used = max_index as usize + 1;
+    let palette = &palette_rgba[..used * 4];
+
+    let bit_depth = bit_depth_for(used);
+    let (packed, row_bytes) = pack_indices(indices, width as usize, height as usize, bit_depth);
+    let raw = build_scanlines(&packed, row_bytes, height as usize, 1);
+    let idat = deflate(&raw, level.min(6))?;
+
+    let mut out = Vec::with_capacity(idat.len() + 64 + used * 4);
+    out.extend_from_slice(&PNG_SIGNATURE);
+
+    // IHDR — color type 3 (indexed)
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.push(bit_depth);
+    ihdr.push(3); // indexed-color
+    ihdr.push(0); // deflate
+    ihdr.push(0); // adaptive filtering
+    ihdr.push(0); // no interlace
+    write_chunk(&mut out, b"IHDR", &ihdr);
+
+    write_chunk(&mut out, b"sRGB", &[0]);
+
+    // PLTE — RGB triples
+    let mut plte = Vec::with_capacity(used * 3);
+    for entry in palette.chunks_exact(4) {
+        plte.extend_from_slice(&entry[..3]);
+    }
+    write_chunk(&mut out, b"PLTE", &plte);
+
+    // tRNS — one alpha byte per entry, trimmed after the last non-opaque one.
+    if let Some(last) = palette.chunks_exact(4).rposition(|entry| entry[3] != 255) {
+        let alphas: Vec<u8> = palette
+            .chunks_exact(4)
+            .take(last + 1)
+            .map(|e| e[3])
+            .collect();
+        write_chunk(&mut out, b"tRNS", &alphas);
+    }
+
+    write_chunk(&mut out, b"IDAT", &idat);
+    write_chunk(&mut out, b"IEND", &[]);
+    Ok(out)
+}
+
+/// WASM entry point for indexed PNGs. Errors are `"CODE: message"` strings.
+#[wasm_bindgen]
+pub fn encode_png_indexed(
+    indices: &[u8],
+    palette: &[u8],
+    width: u32,
+    height: u32,
+    level: u8,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    encode_png_indexed_native(indices, palette, width, height, level, max_pixels)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,7 +433,10 @@ mod tests {
     }
 
     fn decode(data: &[u8]) -> (u32, u32, Vec<u8>) {
-        let decoder = png::Decoder::new(std::io::Cursor::new(data));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+        // EXPAND turns indexed/palette images (and tRNS) into RGB/RGBA, so the
+        // same helper verifies both the RGBA and the indexed encoder.
+        decoder.set_transformations(png::Transformations::EXPAND);
         let mut reader = decoder.read_info().expect("png header");
         let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut buf).expect("png frame");
@@ -295,6 +455,31 @@ mod tests {
             other => panic!("unexpected color type {other:?}"),
         };
         (info.width, info.height, rgba)
+    }
+
+    fn chunks(png: &[u8]) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        let mut offset = 8usize;
+        while offset + 8 <= png.len() {
+            let len = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
+            let kind = String::from_utf8_lossy(&png[offset + 4..offset + 8]).to_string();
+            out.push((kind, len));
+            offset += 12 + len;
+        }
+        out
+    }
+
+    fn chunk(png: &[u8], wanted: &str) -> Option<Vec<u8>> {
+        let mut offset = 8usize;
+        while offset + 8 <= png.len() {
+            let len = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
+            let kind = String::from_utf8_lossy(&png[offset + 4..offset + 8]);
+            if kind == wanted {
+                return Some(png[offset + 8..offset + 8 + len].to_vec());
+            }
+            offset += 12 + len;
+        }
+        None
     }
 
     #[test]
@@ -361,5 +546,169 @@ mod tests {
         // u32::MAX * u32::MAX must not wrap around to a small pixel count
         let err = encode_png_native(&[], u32::MAX, u32::MAX, 0, DEFAULT_MAX_PIXELS).unwrap_err();
         assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+    }
+
+    fn indexed_fixture(colors: usize, width: u32, height: u32) -> (Vec<u8>, Vec<u8>) {
+        let palette: Vec<u8> = (0..colors)
+            .flat_map(|i| {
+                let v = (i * 255 / colors.max(1)) as u8;
+                [v, v.wrapping_mul(3), v.wrapping_add(40), 255]
+            })
+            .collect();
+        let indices: Vec<u8> = (0..width * height)
+            .map(|i| ((i * 7 + (i / width) * 3) % colors as u32) as u8)
+            .collect();
+        (indices, palette)
+    }
+
+    fn expected_rgba(indices: &[u8], palette: &[u8]) -> Vec<u8> {
+        indices
+            .iter()
+            .flat_map(|&i| palette[i as usize * 4..i as usize * 4 + 4].to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn indexed_roundtrips_every_bit_depth() {
+        // 2 → 1 bit, 4 → 2 bit, 16 → 4 bit, 200 → 8 bit
+        for (colors, depth) in [(2usize, 1u8), (4, 2), (16, 4), (200, 8)] {
+            let (w, h) = (37, 23);
+            let (indices, palette) = indexed_fixture(colors, w, h);
+            let png = encode_png_indexed_native(&indices, &palette, w, h, 1, DEFAULT_MAX_PIXELS)
+                .expect("encode indexed");
+            assert_eq!(&png[..8], &PNG_SIGNATURE);
+            assert_eq!(png[24], depth, "{colors} colors → bit depth {depth}");
+            assert_eq!(png[25], 3, "color type must be indexed (3)");
+            let (dw, dh, rgba) = decode(&png);
+            assert_eq!((dw, dh), (w, h));
+            assert_eq!(rgba, expected_rgba(&indices, &palette), "colors={colors}");
+            // Chunk layout: signature, IHDR, sRGB, PLTE, (tRNS), IDAT, IEND
+            let kinds: Vec<String> = chunks(&png).into_iter().map(|(k, _)| k).collect();
+            assert_eq!(
+                kinds,
+                vec!["IHDR", "sRGB", "PLTE", "IDAT", "IEND"],
+                "colors={colors}"
+            );
+            let plte = chunk(&png, "PLTE").expect("PLTE");
+            assert_eq!(plte.len(), colors * 3);
+        }
+    }
+
+    #[test]
+    fn indexed_writes_trimmed_trns_only_when_needed() {
+        let (w, h) = (8, 4);
+        let indices: Vec<u8> = (0..w * h).map(|i| (i % 4) as u8).collect();
+        // entry 0 transparent, entry 1 half alpha, entries 2/3 opaque
+        let palette = vec![
+            10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 255, 100, 110, 120, 255,
+        ];
+        let png =
+            encode_png_indexed_native(&indices, &palette, w, h, 0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(chunk(&png, "tRNS").expect("tRNS present"), vec![0, 128]);
+        let (_, _, rgba) = decode(&png);
+        assert_eq!(rgba, expected_rgba(&indices, &palette));
+
+        // fully opaque palette → no tRNS chunk at all
+        let opaque: Vec<u8> = palette
+            .chunks_exact(4)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect();
+        let png =
+            encode_png_indexed_native(&indices, &opaque, w, h, 0, DEFAULT_MAX_PIXELS).unwrap();
+        assert!(
+            chunk(&png, "tRNS").is_none(),
+            "opaque palette must not write tRNS"
+        );
+    }
+
+    #[test]
+    fn indexed_trims_unused_trailing_palette_entries() {
+        // indices only use 0..=3 out of a 16-entry palette → 2-bit depth, 4 PLTE entries
+        let (w, h) = (16, 16);
+        let (indices, palette) = indexed_fixture(16, w, h);
+        let small: Vec<u8> = indices.iter().map(|i| i % 4).collect();
+        let png = encode_png_indexed_native(&small, &palette, w, h, 1, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(png[24], 2, "4 used colors → 2-bit depth");
+        assert_eq!(chunk(&png, "PLTE").unwrap().len(), 4 * 3);
+        let (_, _, rgba) = decode(&png);
+        assert_eq!(rgba, expected_rgba(&small, &palette));
+    }
+
+    #[test]
+    fn indexed_output_is_smaller_than_rgba_for_a_palette_image() {
+        let (w, h) = (64, 64);
+        let (indices, palette) = indexed_fixture(16, w, h);
+        let rgba = expected_rgba(&indices, &palette);
+        let indexed =
+            encode_png_indexed_native(&indices, &palette, w, h, 1, DEFAULT_MAX_PIXELS).unwrap();
+        let direct = encode_png_native(&rgba, w, h, 1, DEFAULT_MAX_PIXELS).unwrap();
+        println!(
+            "indexed {} bytes vs rgba {} bytes",
+            indexed.len(),
+            direct.len()
+        );
+        assert!(
+            indexed.len() < direct.len(),
+            "indexed {} >= rgba {}",
+            indexed.len(),
+            direct.len()
+        );
+    }
+
+    #[test]
+    fn indexed_rejects_bad_inputs() {
+        let (indices, palette) = indexed_fixture(4, 8, 8);
+        let expect_code = |result: Result<Vec<u8>, String>, code: &str| {
+            let err = result.unwrap_err();
+            assert!(err.starts_with(code), "expected {code}, got {err}");
+        };
+        // wrong indices length
+        expect_code(
+            encode_png_indexed_native(&indices[..10], &palette, 8, 8, 0, DEFAULT_MAX_PIXELS),
+            "BUFFER_LENGTH_MISMATCH",
+        );
+        // palette length not a multiple of 4
+        expect_code(
+            encode_png_indexed_native(
+                &indices,
+                &palette[..palette.len() - 1],
+                8,
+                8,
+                0,
+                DEFAULT_MAX_PIXELS,
+            ),
+            "BUFFER_LENGTH_MISMATCH",
+        );
+        // empty palette
+        expect_code(
+            encode_png_indexed_native(&indices, &[], 8, 8, 0, DEFAULT_MAX_PIXELS),
+            "UNSUPPORTED_OPTION",
+        );
+        // 257 palette entries
+        let big = vec![0u8; 257 * 4];
+        expect_code(
+            encode_png_indexed_native(&indices, &big, 8, 8, 0, DEFAULT_MAX_PIXELS),
+            "UNSUPPORTED_OPTION",
+        );
+        // index out of range for the palette
+        let mut bad = indices.clone();
+        bad[0] = 4;
+        expect_code(
+            encode_png_indexed_native(&bad, &palette, 8, 8, 0, DEFAULT_MAX_PIXELS),
+            "UNSUPPORTED_OPTION",
+        );
+        // zero dimensions / max pixel guard / overflow
+        expect_code(
+            encode_png_indexed_native(&[], &palette, 0, 8, 0, DEFAULT_MAX_PIXELS),
+            "INVALID_DIMENSIONS",
+        );
+        expect_code(
+            encode_png_indexed_native(&indices, &palette, 8, 8, 0, 32),
+            "TOO_MANY_PIXELS",
+        );
+        expect_code(
+            encode_png_indexed_native(&[], &palette, u32::MAX, u32::MAX, 0, DEFAULT_MAX_PIXELS),
+            "TOO_MANY_PIXELS",
+        );
     }
 }

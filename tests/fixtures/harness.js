@@ -26,6 +26,32 @@ async function decodeSize(bytes, type) {
   return size;
 }
 
+function makeNoisyPhoto(width, height) {
+  // Deterministic "photo-like" pixels: smooth base + grain, which PNG cannot
+  // trivially compress (unlike a flat canvas gradient).
+  let seed = 0x9e3779b9;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  const imageData = new ImageData(width, height);
+  const data = imageData.data;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      const nx = x / width;
+      const ny = y / height;
+      const base = Math.sin(nx * 9.4) * 0.5 + Math.cos(ny * 7.1) * 0.5;
+      const grain = (rand() - 0.5) * 0.35;
+      data[o] = Math.round((base * 0.35 + 0.55 + grain + nx * 0.3) * 255);
+      data[o + 1] = Math.round((base * 0.25 + 0.45 + grain + ny * 0.35) * 255);
+      data[o + 2] = Math.round((0.35 + base * 0.4 + grain) * 255);
+      data[o + 3] = 255;
+    }
+  }
+  return imageData;
+}
+
 window.harness = {
   async roundTrip() {
     const L = await lib();
@@ -170,5 +196,128 @@ window.harness = {
     const encoder = L.createJpegEncoder({ quality: 60, progressive: true });
     const out = await encoder.encode(imageData);
     return { format: encoder.format, mimeType: encoder.mimeType, magic: Array.from(out.subarray(0, 3)) };
+  },
+
+  // --- Phase 2: lossy palette PNG (quantize + indexed PNG) ------------------
+
+  async lossyPng() {
+    const L = await lib();
+    const width = 96;
+    const height = 64;
+    const imageData = makeNoisyPhoto(width, height);
+    const lossless = await L.encodePng(imageData, { level: 1 });
+    const lossy = await L.encodePng(imageData, { colors: 64, level: 1 });
+    const lossyDither = await L.encodePng(imageData, { colors: 64, level: 1, dither: 'floyd-steinberg' });
+
+    const losslessDims = await decodeSize(lossless, 'image/png');
+    const lossyDims = await decodeSize(lossy, 'image/png');
+
+    // Decode the lossy PNG back through the browser's own PNG decoder.
+    const bitmap = await createImageBitmap(new Blob([lossy], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    const back = ctx.getImageData(0, 0, width, height).data;
+    bitmap.close();
+    let maxDiff = 0;
+    let sumDiff = 0;
+    for (let i = 0; i < back.length; i++) {
+      const d = Math.abs(back[i] - imageData.data[i]);
+      maxDiff = Math.max(maxDiff, d);
+      sumDiff += d;
+    }
+
+    const quantized = await L.quantizeRgba(imageData, { colors: 64 });
+    return {
+      losslessSize: lossless.length,
+      lossySize: lossy.length,
+      lossyDitherSize: lossyDither.length,
+      lossyColorType: lossy[25],
+      losslessDims,
+      lossyDims,
+      meanDiff: sumDiff / back.length,
+      maxDiff,
+      colors: quantized.colors,
+      indices: quantized.indices.length,
+      paletteBytes: quantized.palette.length,
+      hasAlpha: quantized.hasAlpha,
+    };
+  },
+
+  async transparentLossyPng() {
+    const L = await lib();
+    const width = 64;
+    const height = 64;
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    const gradient = ctx.createLinearGradient(0, 0, width, height);
+    gradient.addColorStop(0, '#ff0044');
+    gradient.addColorStop(1, '#00ddff');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, width, height);
+    // Punch a fully transparent hole on the left half.
+    ctx.clearRect(0, 0, width / 2, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+
+    const png = await L.encodePng(imageData, { colors: 32, dither: 'none', level: 1 });
+    const chunks = [];
+    {
+      let offset = 8;
+      const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+      while (offset < png.length) {
+        const len = view.getUint32(offset);
+        chunks.push(String.fromCharCode(...png.subarray(offset + 4, offset + 8)));
+        offset += 12 + len;
+      }
+    }
+    const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+    const check = new OffscreenCanvas(width, height);
+    const cctx = check.getContext('2d');
+    cctx.drawImage(bitmap, 0, 0);
+    const back = cctx.getImageData(0, 0, width, height).data;
+    bitmap.close();
+    return {
+      colorType: png[25],
+      chunks,
+      leftAlpha: back[(10 * width + 10) * 4 + 3],
+      rightAlpha: back[(10 * width + 50) * 4 + 3],
+      rightRed: back[(10 * width + 50) * 4],
+      size: png.length,
+    };
+  },
+
+  async pipelineEncode() {
+    const L = await lib();
+    const pipeline = await import('/dist/pipeline.js');
+    const imageData = makeNoisyPhoto(96, 64);
+
+    const png = await pipeline
+      .fromRgba(imageData)
+      .resize({ width: 48, height: 32 })
+      .quantize({ colors: 32, dither: 'ordered' })
+      .encode('png', { level: 1 });
+
+    // Same resize + lossless encode for a size comparison.
+    const resized = await L.resizeRgba(imageData, { width: 48, height: 32 });
+    const losslessPng = await L.encodePng(resized, { level: 1 });
+
+    const dims = await decodeSize(png, 'image/png');
+    const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+    const dimsFromCanvas = { width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+
+    const chain = pipeline.fromRgba(imageData).resize({ width: 16 }).quantize({ colors: 8 });
+    const indexed = await chain.toIndexed();
+    return {
+      pipelineSize: png.length,
+      losslessSize: losslessPng.length,
+      colorType: png[25],
+      dims,
+      dimsFromCanvas,
+      steps: chain.steps.length,
+      indexedColors: indexed.colors,
+      indexedLength: indexed.indices.length,
+      indexedWidth: indexed.width,
+    };
   },
 };

@@ -12,12 +12,13 @@ import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** Phase 1 budgets in kB (1 kB = 1000 bytes), mirroring the roadmap table. */
+/** Size budgets in kB (1 kB = 1000 bytes), mirroring the roadmap table. */
 export const BUDGETS_KB = {
   avif: 650,
   png: 140,
   jpeg: 95,
   resize: 110,
+  quantize: 65,
 };
 
 const json = process.argv.includes('--json');

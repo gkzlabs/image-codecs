@@ -210,3 +210,79 @@ describe('browser: API contracts', () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+describe('browser: lossy palette PNG + pipeline', () => {
+  it('writes a lossy 8-bit palette PNG much smaller than the 32-bit PNG and decodes it back', async () => {
+    const result = await harness<{
+      losslessSize: number;
+      lossySize: number;
+      lossyDitherSize: number;
+      lossyColorType: number;
+      losslessDims: { width: number; height: number };
+      lossyDims: { width: number; height: number };
+      meanDiff: number;
+      maxDiff: number;
+      colors: number;
+      indices: number;
+      paletteBytes: number;
+      hasAlpha: boolean;
+    }>('lossyPng');
+
+    expect(result.lossyColorType).toBe(3); // indexed PNG
+    expect(result.losslessDims).toEqual({ width: 96, height: 64 });
+    expect(result.lossyDims).toEqual({ width: 96, height: 64 });
+    expect(result.colors).toBeLessThanOrEqual(64);
+    expect(result.indices).toBe(96 * 64);
+    expect(result.paletteBytes).toBe(result.colors * 4);
+    expect(result.hasAlpha).toBe(false);
+    // Clearly smaller than the lossless RGBA PNG
+    expect(result.lossySize).toBeLessThan(result.losslessSize * 0.6);
+    expect(result.lossyDitherSize).toBeLessThan(result.losslessSize * 0.7);
+    // Decoded pixels stay visually close to the source
+    expect(result.meanDiff).toBeLessThan(24);
+    expect(result.maxDiff).toBeLessThan(110);
+  }, 60_000);
+
+  it('keeps transparency in a palette PNG (tRNS) through the browser decoder', async () => {
+    const result = await harness<{
+      colorType: number;
+      chunks: string[];
+      leftAlpha: number;
+      rightAlpha: number;
+      rightRed: number;
+      size: number;
+    }>('transparentLossyPng');
+
+    expect(result.colorType).toBe(3);
+    expect(result.chunks).toContain('PLTE');
+    expect(result.chunks).toContain('tRNS');
+    expect(result.leftAlpha).toBe(0); // cleared area stays fully transparent
+    expect(result.rightAlpha).toBe(255); // painted area stays opaque
+    expect(result.rightRed).toBeGreaterThan(50);
+    expect(result.size).toBeGreaterThan(100);
+  }, 60_000);
+
+  it('runs resize → quantize → encode in the pipeline (one buffer, indexed PNG out)', async () => {
+    const result = await harness<{
+      pipelineSize: number;
+      losslessSize: number;
+      colorType: number;
+      dims: { width: number; height: number };
+      dimsFromCanvas: { width: number; height: number };
+      steps: number;
+      indexedColors: number;
+      indexedLength: number;
+      indexedWidth: number;
+    }>('pipelineEncode');
+
+    expect(result.colorType).toBe(3);
+    expect(result.dims).toEqual({ width: 48, height: 32 });
+    expect(result.dimsFromCanvas).toEqual({ width: 48, height: 32 });
+    expect(result.pipelineSize).toBeLessThan(result.losslessSize);
+    expect(result.steps).toBe(2);
+    expect(result.indexedColors).toBeLessThanOrEqual(8);
+    // resize({ width: 16 }) on 96x64 → 16x11 (aspect ratio kept)
+    expect(result.indexedLength).toBe(16 * 11);
+    expect(result.indexedWidth).toBe(16);
+  }, 60_000);
+});

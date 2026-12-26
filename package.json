@@ -1,7 +1,7 @@
 {
   "name": "@gkzlabs/image-codecs",
-  "version": "0.1.0",
-  "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG) and high-quality resizer. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
+  "version": "0.2.0",
+  "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG), high-quality resizer and palette quantization. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
   "author": "GKzLabs",
   "license": "MIT",
   "type": "module",
@@ -24,6 +24,10 @@
     "jpeg",
     "resize",
     "lanczos3",
+    "quantize",
+    "palette",
+    "pngquant",
+    "pipeline",
     "image-compression",
     "zero-dependencies",
     "typescript"
@@ -52,6 +56,14 @@
     "./resize": {
       "types": "./dist/resize.d.ts",
       "default": "./dist/resize.js"
+    },
+    "./quantize": {
+      "types": "./dist/quantize.d.ts",
+      "default": "./dist/quantize.js"
+    },
+    "./pipeline": {
+      "types": "./dist/pipeline.d.ts",
+      "default": "./dist/pipeline.js"
     },
     "./package.json": "./package.json"
   },

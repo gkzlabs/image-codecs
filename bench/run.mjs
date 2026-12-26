@@ -73,7 +73,7 @@ async function measure(fn, warmup = 1, runs = 5) {
     out = await fn();
     times.push(performance.now() - start);
   }
-  const size = out?.byteLength ?? out?.rgba?.byteLength ?? 0;
+  const size = out?.byteLength ?? (out?.indices ? out.indices.byteLength + out.palette.byteLength : out?.rgba?.byteLength ?? 0);
   return { ms: median(times), size };
 }
 
@@ -87,6 +87,8 @@ const coldImage = makeImage(64, 64);
 const results = [];
 
 for (const [label, image] of Object.entries(images)) {
+  // Quantized once per image so the indexed-PNG case measures only encoding.
+  const quantized = await lib.quantizeRgba(image, { colors: 256, dither: 'floyd-steinberg' });
   const cases = [
     {
       op: 'avif q50 s6',
@@ -117,6 +119,24 @@ for (const [label, image] of Object.entries(images)) {
       fn: () => lib.encodePng(image, { level: 2 }),
       warmup: 1,
       runs: 3,
+    },
+    {
+      op: 'quantize 256 (floyd)',
+      fn: () => lib.quantizeRgba(image, { colors: 256, dither: 'floyd-steinberg' }),
+      warmup: 1,
+      runs: 2,
+    },
+    {
+      op: 'png indexed q256 (level 1)',
+      fn: () => lib.encodePngIndexed(quantized, { level: 1 }),
+      warmup: 2,
+      runs: 5,
+    },
+    {
+      op: 'png lossy colors=256 (level 1)',
+      fn: () => lib.encodePng(image, { colors: 256, level: 1 }),
+      warmup: 1,
+      runs: 2,
     },
     {
       op: 'jpeg q75 prog 4:4:4',
@@ -180,7 +200,9 @@ lines.push('| ----- | --------- | -----: | -----: |');
 for (const r of results) {
   const sizeLabel = r.op.startsWith('resize')
     ? `${(r.size / 1024 / 1024).toFixed(2)} MB rgba`
-    : `${(r.size / 1024).toFixed(1)} kB`;
+    : r.op.startsWith('quantize')
+      ? `${(r.size / 1024).toFixed(1)} kB palette+indices`
+      : `${(r.size / 1024).toFixed(1)} kB`;
   lines.push(`| ${r.label} | ${r.op} | ${r.ms.toFixed(1)} ms | ${sizeLabel} |`);
 }
 lines.push('');
@@ -188,6 +210,8 @@ lines.push('## Notes');
 lines.push('');
 lines.push('- `avif` speed 1 is much slower and smaller than speed 6/8; use speed 8–10 for interactive previews.');
 lines.push('- `png` default is level 1 (miniz_oxide level 10): fast, within a few percent of zopfli. Levels 2..6 use zopfli (3/5/8/12/15 iterations) — level 2 is ~25x slower than level 1 at 1080p for ~6% smaller output.');
+lines.push('- `quantize` (exoquant K-Means + Floyd–Steinberg, deterministic) is the expensive step of the lossy PNG path — seconds at 1080p; `dither: "none"` is ~15% faster and compresses better.');
+lines.push('- `png indexed` encodes already-quantized pixels (1/2/4/8-bit indexed PNG) in milliseconds; `png lossy colors=256` = `quantize` + `png indexed` in one call.');
 lines.push('- `jpeg` progressive + optimized Huffman tables costs a little more CPU than baseline for a smaller file.');
 lines.push('- `resize` linear light runs a f32 convolution in Rust (not the SIMD u8 path), so it is slower than the default sRGB resize.');
 lines.push('- First call per codec in a process also pays WASM instantiation and is not included in these numbers.');

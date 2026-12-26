@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x   | :white_check_mark: (current) |
+| 0.2.x   | :white_check_mark: (current) |
+| 0.1.x   | :white_check_mark: critical fixes only |
 
 Pre-1.0: only the latest minor receives security fixes.
 
@@ -24,7 +25,7 @@ sure the original message arrived.
 
 - Type of vulnerability (e.g. out-of-bounds read, memory exhaustion, infinite loop, unsafe WASM import)
 - Affected versions of `@gkzlabs/image-codecs`
-- Affected codec / subpath (`/avif`, `/png`, `/jpeg`, `/resize`) and input that triggers it
+- Affected codec / subpath (`/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/pipeline`) and input that triggers it
 - Minimal reproduction (image dimensions, options, bytes if small)
 - Impact — what can an attacker do?
 - Suggested fix, if any
@@ -55,7 +56,18 @@ sure the original message arrived.
      `rgba.len() != width * height * 4` (`BUFFER_LENGTH_MISMATCH`) are rejected before any buffer
      is allocated inside the codec.
   These paths are covered by unit tests in every crate (`common`, `avif`, `png`, `jpeg`,
-  `resize`) plus the Node suite (`tests/node.spec.ts` → "Security guardrails").
+  `resize`, `quantize`) plus the Node suite (`tests/node.spec.ts` → "Security guardrails").
+- **Indexed PNG input** (`encodePngIndexed`, `encodePng(indexed)`) is validated in Rust before any
+  allocation: palette length must be a non-zero multiple of 4 with ≤ 256 entries, `indices.len()`
+  must equal `width * height`, and every index must be `< palette.len()` — a palette index is never
+  used as an unchecked offset into `PLTE` / `tRNS`.
+- **Quantizer memory** — `quantize_rgba` runs behind the same `check_dimensions` guard, and its
+  `colors` argument is clamped to 2..=256 (a 256-entry palette, never user-sized). It does build a
+  histogram keyed by distinct RGBA value plus a 4-byte-per-pixel float working array, so peak heap
+  grows with image area and colour variety; lower `maxPixels` for untrusted uploads on memory-bound
+  runtimes.
+- **Deterministic output** — `exoquant` is vendored with a `BTreeMap` histogram so identical input
+  always yields identical bytes (no random palette variation, no environment-dependent ordering).
 - **Linear-light resize memory** allocates roughly 16 bytes per source pixel for its f32 scratch
   buffers in addition to the input/output image (`src` f32 + horizontal temp + output). Keep
   `maxPixels` tuned for that path on memory-constrained runtimes.
@@ -67,7 +79,8 @@ sure the original message arrived.
 - **Supply chain** — 0 runtime npm dependencies; dev toolchain is covered by `npm audit --omit=dev
   --audit-level=high` in CI. Rust crates pass `cargo deny check` (`deny.toml`): RustSec advisories,
   license allowlist (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, IJG, Unicode-3.0 — GPL/AGPL/LGPL
-  rejected, `imagequant` banned by name), no wildcard dependencies, crates.io sources only.
+  rejected, `imagequant` banned by name), no wildcard dependencies, crates.io sources only (plus the
+  in-tree vendored `exoquant` copy under `crates/quantize/vendor/exoquant`).
   `Cargo.lock` and `package-lock.json` are committed, and npm publishes are built and signed by
   GitHub Actions (`npm publish --provenance`, OIDC — no long-lived npm token on developer machines).
 

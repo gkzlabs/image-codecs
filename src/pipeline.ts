@@ -1,0 +1,357 @@
+/**
+ * `@gkzlabs/image-codecs/pipeline` — fluent, sharp-style transform pipeline.
+ *
+ * Pure TypeScript: this module imports **no** WASM and no codec at load time.
+ * Each step lazily imports the codec module it needs the first time the
+ * pipeline runs, and the image stays as one decoded buffer between steps —
+ * there is no intermediate encode/decode.
+ *
+ * ```ts
+ * import { fromRgba } from '@gkzlabs/image-codecs/pipeline';
+ *
+ * const png = await fromRgba(imageData)
+ *   .resize({ width: 1280, filter: 'lanczos3' })
+ *   .quantize({ colors: 256, dither: 'floyd-steinberg' })
+ *   .encode('png');            // indexed (lossy palette) PNG, color type 3
+ * ```
+ *
+ * Steps run in the order they were added. `resize` returns RGBA; `quantize`
+ * returns `{ palette, indices }`; a later `resize` after `quantize` expands
+ * the palette back to RGBA automatically. `encode('png')` on a quantized
+ * pipeline writes an indexed PNG; `encode('jpeg' | 'avif')` expands to RGBA
+ * first. Every terminal call (`encode`, `toRgba`, `toIndexed`) runs the steps
+ * once; a pipeline object can be reused and runs them again.
+ */
+
+import {
+  CodecError,
+  type CodecEncoder,
+  type QuantizedImage,
+  type RgbaImageInput,
+  type ResizeOptions,
+  type Uint8RgbaImage,
+  type WasmLoadOptions,
+  type WorkerCodecDescriptor,
+} from './types.js';
+import { normalizeRgba, toUint8Array } from './utils.js';
+import type { PngCallOptions } from './png.js';
+import type { JpegCallOptions } from './jpeg.js';
+import type { AvifCallOptions } from './avif.js';
+import type { QuantizeCallOptions } from './quantize.js';
+
+/** What flows between steps: RGBA pixels or a palette + indices. */
+export type PipelineImage = Uint8RgbaImage | QuantizedImage;
+
+/** Options for the `resize` step (`@gkzlabs/image-codecs/resize`). */
+export type PipelineResizeOptions = ResizeOptions & WasmLoadOptions;
+/** Options for the `quantize` step (`@gkzlabs/image-codecs/quantize`). */
+export type PipelineQuantizeOptions = QuantizeCallOptions;
+
+/** One pipeline step: a built-in `{ op, options }` or a custom function. */
+export type PipelineStep =
+  | { readonly op: 'resize'; readonly options: PipelineResizeOptions }
+  | { readonly op: 'quantize'; readonly options: PipelineQuantizeOptions }
+  | ((image: PipelineImage) => PipelineImage | Promise<PipelineImage>);
+
+/**
+ * Where `encode()` sends the processed image: a format name, an encoder from
+ * `createXEncoder()` / another library (`{ format, encode }`), or a
+ * `WorkerCodecDescriptor` (`pngCodec()`, `jpegCodec()`, `avifCodec()`, …).
+ */
+export type PipelineEncodeTarget =
+  | 'png'
+  | 'jpeg'
+  | 'avif'
+  | CodecEncoder<unknown, PipelineImage>
+  | WorkerCodecDescriptor<unknown>;
+
+export interface Pipeline {
+  /** Steps queued so far (in execution order). */
+  readonly steps: readonly PipelineStep[];
+  /** Append a `resize` step (`/resize`, Lanczos3 by default). */
+  resize(options: PipelineResizeOptions): Pipeline;
+  /** Append a `quantize` step (`/quantize`, 256 colours by default). */
+  quantize(options?: PipelineQuantizeOptions): Pipeline;
+  /** Append a step object `{ op, options }` or a custom function. */
+  pipe(step: PipelineStep): Pipeline;
+  pipe(op: 'resize', options: PipelineResizeOptions): Pipeline;
+  pipe(op: 'quantize', options?: PipelineQuantizeOptions): Pipeline;
+  /** Run every step and return RGBA pixels (expands a quantized result). */
+  toRgba(): Promise<Uint8RgbaImage>;
+  /** Run every step and return palette + indices. */
+  toIndexed(options?: PipelineQuantizeOptions): Promise<QuantizedImage>;
+  /**
+   * Run every step and encode.
+   *
+   * Default target is `'png'`. With a quantized pipeline `'png'` writes an
+   * indexed PNG (color type 3, `PLTE` + `tRNS`); `'jpeg'` / `'avif'` expand the
+   * palette back to RGBA first. `options` is merged over descriptor defaults.
+   */
+  encode(target?: PipelineEncodeTarget, options?: Record<string, unknown>): Promise<Uint8Array>;
+}
+
+function isQuantized(image: PipelineImage): image is QuantizedImage {
+  return 'indices' in image && 'palette' in image;
+}
+
+/** Palette lookup → RGBA8 (pure TS, one pass). */
+function expandQuantized(quantized: QuantizedImage): Uint8RgbaImage {
+  const { palette, indices, width, height } = quantized;
+  if (palette.length === 0 || palette.length % 4 !== 0 || palette.length > 1024) {
+    throw new CodecError('INVALID_OPTION', 'quantized.palette must be 1..=256 RGBA entries');
+  }
+  if (indices.length !== width * height) {
+    throw new CodecError(
+      'INVALID_OPTION',
+      `quantized.indices length ${indices.length} does not equal width * height (${width * height})`,
+    );
+  }
+  const colors = palette.length / 4;
+  const rgba = new Uint8Array(indices.length * 4);
+  for (let i = 0; i < indices.length; i++) {
+    const index = indices[i];
+    if (index >= colors) {
+      throw new CodecError(
+        'INVALID_OPTION',
+        `quantized index ${index} at pixel ${i} is out of range for ${colors} palette entries`,
+      );
+    }
+    const p = index * 4;
+    const o = i * 4;
+    rgba[o] = palette[p];
+    rgba[o + 1] = palette[p + 1];
+    rgba[o + 2] = palette[p + 2];
+    rgba[o + 3] = palette[p + 3];
+  }
+  return { rgba, width, height };
+}
+
+function assertDims(width: unknown, height: unknown, where: string): asserts width is number {
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 0 ||
+    height < 0
+  ) {
+    throw new CodecError(
+      'INVALID_OPTION',
+      `${where} must return integer width/height (got ${String(width)}x${String(height)})`,
+    );
+  }
+}
+
+/** Validate what a custom step function returned. */
+function coerceStepResult(value: unknown): PipelineImage {
+  if (value === null || typeof value !== 'object') {
+    throw new CodecError(
+      'INVALID_OPTION',
+      'pipeline step must return { rgba, width, height } or { palette, indices, width, height }',
+    );
+  }
+  const candidate = value as Record<string, unknown>;
+  assertDims(candidate.width, candidate.height, 'pipeline step');
+  const width = candidate.width as number;
+  const height = candidate.height as number;
+
+  if (ArrayBuffer.isView(candidate.indices) && ArrayBuffer.isView(candidate.palette)) {
+    const indices = toUint8Array(candidate.indices as Uint8Array);
+    const palette = toUint8Array(candidate.palette as Uint8Array);
+    if (indices.length !== width * height) {
+      throw new CodecError(
+        'INVALID_OPTION',
+        `pipeline step returned ${indices.length} indices for ${width}x${height}`,
+      );
+    }
+    if (palette.length === 0 || palette.length % 4 !== 0 || palette.length > 1024) {
+      throw new CodecError('INVALID_OPTION', 'pipeline step returned an invalid palette');
+    }
+    const colors = palette.length / 4;
+    for (let i = 0; i < indices.length; i++) {
+      if (indices[i] >= colors) {
+        throw new CodecError(
+          'INVALID_OPTION',
+          `pipeline step returned index ${indices[i]} out of range for ${colors} palette entries`,
+        );
+      }
+    }
+    let hasAlpha = false;
+    for (let i = 3; i < palette.length; i += 4) {
+      if (palette[i] !== 255) {
+        hasAlpha = true;
+        break;
+      }
+    }
+    return { palette, indices, colors, width, height, hasAlpha };
+  }
+
+  const rgbaSource = ArrayBuffer.isView(candidate.rgba)
+    ? candidate.rgba
+    : ArrayBuffer.isView(candidate.data)
+      ? candidate.data
+      : null;
+  if (rgbaSource === null) {
+    throw new CodecError(
+      'INVALID_OPTION',
+      'pipeline step must return { rgba, width, height } or { palette, indices, width, height }',
+    );
+  }
+  const rgba = toUint8Array(rgbaSource as Uint8Array);
+  if (rgba.length !== width * height * 4) {
+    throw new CodecError(
+      'INVALID_OPTION',
+      `pipeline step returned ${rgba.length} RGBA bytes for ${width}x${height}`,
+    );
+  }
+  return { rgba, width, height };
+}
+
+function resolveEncodeFormat(target: PipelineEncodeTarget): 'png' | 'jpeg' | 'avif' {
+  const format = typeof target === 'string' ? target : (target as { format?: unknown } | null)?.format;
+  if (format === 'png' || format === 'jpeg' || format === 'avif') return format;
+  throw new CodecError(
+    'INVALID_OPTION',
+    `pipeline encode() target must be 'png', 'jpeg', 'avif', an encoder or a codec descriptor with one of those formats (got ${String(format)})`,
+  );
+}
+
+class ImagePipeline implements Pipeline {
+  private readonly ops: PipelineStep[] = [];
+
+  constructor(private readonly source: RgbaImageInput) {}
+
+  get steps(): readonly PipelineStep[] {
+    return this.ops;
+  }
+
+  resize(options: PipelineResizeOptions): Pipeline {
+    if (options === null || typeof options !== 'object') {
+      throw new CodecError('INVALID_OPTION', 'resize step needs an options object with width and/or height');
+    }
+    this.ops.push({ op: 'resize', options });
+    return this;
+  }
+
+  quantize(options: PipelineQuantizeOptions = {}): Pipeline {
+    if (options === null || typeof options !== 'object') {
+      throw new CodecError('INVALID_OPTION', 'quantize step options must be an object');
+    }
+    this.ops.push({ op: 'quantize', options });
+    return this;
+  }
+
+  pipe(step: PipelineStep): Pipeline;
+  pipe(op: 'resize', options: PipelineResizeOptions): Pipeline;
+  pipe(op: 'quantize', options?: PipelineQuantizeOptions): Pipeline;
+  pipe(
+    stepOrOp: PipelineStep | 'resize' | 'quantize',
+    options?: PipelineResizeOptions | PipelineQuantizeOptions,
+  ): Pipeline {
+    if (typeof stepOrOp === 'function') {
+      this.ops.push(stepOrOp);
+      return this;
+    }
+    if (typeof stepOrOp === 'string') {
+      if (stepOrOp === 'resize') {
+        return this.resize((options ?? undefined) as PipelineResizeOptions);
+      }
+      if (stepOrOp === 'quantize') {
+        return this.quantize((options ?? {}) as PipelineQuantizeOptions);
+      }
+      throw new CodecError('INVALID_OPTION', `unknown pipeline step ${JSON.stringify(stepOrOp)}`);
+    }
+    if (
+      stepOrOp !== null &&
+      typeof stepOrOp === 'object' &&
+      (stepOrOp.op === 'resize' || stepOrOp.op === 'quantize')
+    ) {
+      this.ops.push(stepOrOp);
+      return this;
+    }
+    throw new CodecError('INVALID_OPTION', 'pipe() expects a step ({ op, options }) or a function');
+  }
+
+  private async run(): Promise<PipelineImage> {
+    let state: PipelineImage = normalizeRgba(this.source);
+    for (const step of this.ops) {
+      if (typeof step === 'function') {
+        state = coerceStepResult(await step(state));
+      } else if (step.op === 'resize') {
+        const { resizeRgba } = await import('./resize.js');
+        const input = isQuantized(state) ? expandQuantized(state) : state;
+        state = await resizeRgba(input, step.options);
+      } else {
+        const { quantizeRgba } = await import('./quantize.js');
+        const input = isQuantized(state) ? expandQuantized(state) : state;
+        state = await quantizeRgba(input, step.options);
+      }
+    }
+    return state;
+  }
+
+  async toRgba(): Promise<Uint8RgbaImage> {
+    const state = await this.run();
+    return isQuantized(state) ? expandQuantized(state) : state;
+  }
+
+  async toIndexed(options?: PipelineQuantizeOptions): Promise<QuantizedImage> {
+    const state = await this.run();
+    if (isQuantized(state) && options === undefined) return state;
+    const { quantizeRgba } = await import('./quantize.js');
+    const input = isQuantized(state) ? expandQuantized(state) : state;
+    return quantizeRgba(input, options ?? {});
+  }
+
+  async encode(
+    target: PipelineEncodeTarget = 'png',
+    options: Record<string, unknown> = {},
+  ): Promise<Uint8Array> {
+    const state = await this.run();
+    const indexed = isQuantized(state);
+
+    // Encoder instances (`createPngEncoder()`, user objects) run themselves.
+    if (
+      typeof target === 'object' &&
+      target !== null &&
+      typeof (target as { encode?: unknown }).encode === 'function'
+    ) {
+      const encoder = target as CodecEncoder<Record<string, unknown>, PipelineImage>;
+      const format = (encoder as { format?: unknown }).format;
+      const input: PipelineImage =
+        indexed && format !== 'png' ? expandQuantized(state as QuantizedImage) : state;
+      return encoder.encode(input, options);
+    }
+
+    const format = resolveEncodeFormat(target);
+    const defaults =
+      typeof target === 'object' && target !== null && 'options' in target
+        ? ((target as { options?: Record<string, unknown> }).options ?? {})
+        : {};
+    const merged = { ...defaults, ...options };
+
+    if (format === 'png') {
+      const { encodePng, encodePngIndexed } = await import('./png.js');
+      if (indexed) {
+        return encodePngIndexed(state as QuantizedImage, merged as PngCallOptions);
+      }
+      return encodePng(state as Uint8RgbaImage, merged as PngCallOptions);
+    }
+    const rgbaInput = indexed ? expandQuantized(state as QuantizedImage) : (state as Uint8RgbaImage);
+    if (format === 'jpeg') {
+      const { encodeJpeg } = await import('./jpeg.js');
+      return encodeJpeg(rgbaInput, merged as JpegCallOptions);
+    }
+    const { encodeAvif } = await import('./avif.js');
+    return encodeAvif(rgbaInput, merged as AvifCallOptions);
+  }
+}
+
+/**
+ * Start a pipeline from RGBA pixels (`{ rgba, width, height }` or a browser
+ * `ImageData`). Nothing is normalized and no WASM is loaded until a terminal
+ * call (`encode` / `toRgba` / `toIndexed`) runs the steps.
+ */
+export function fromRgba(image: RgbaImageInput): Pipeline {
+  return new ImagePipeline(image);
+}

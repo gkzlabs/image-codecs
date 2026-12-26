@@ -1,28 +1,39 @@
 /**
  * `@gkzlabs/image-codecs/png` — pure Rust PNG encoder.
  *
- * Lossless color-type reduction (RGBA → RGB / Gray+Alpha / Gray), adaptive row
- * filtering, `miniz_oxide` (level 0..1) or `zopfli` (level 2..6) deflate, and
- * only IHDR/sRGB/IDAT/IEND are written (equivalent to oxipng `StripChunks::Safe`).
+ * Lossless path: color-type reduction (RGBA → RGB / Gray+Alpha / Gray),
+ * adaptive row filtering, `miniz_oxide` (level 0..1) or `zopfli` (level 2..6)
+ * deflate, and only IHDR/sRGB/IDAT/IEND are written (oxipng `StripChunks::Safe`
+ * equivalent).
+ *
+ * Lossy palette path (TinyPNG-style): `encodePng(rgba, { colors })` quantizes
+ * with the `/quantize` module and writes an indexed PNG (color type 3, PLTE +
+ * tRNS); `encodePngIndexed()` writes an indexed PNG from an existing palette.
  */
 
 import {
   CodecError,
   DEFAULT_MAX_PIXELS,
-  type CodecEncoder,
-  type PngEncodeOptions,
-  type RgbaImageInput,
+  type IndexedPngImage,
+  type PngCallOptions,
+  type PngCodecOptions,
+  type PngEncoder,
+  type PngInput,
   type WasmLoadOptions,
   type WorkerCodecDescriptor,
 } from './types.js';
 import {
   clampInt,
+  isIndexedImage,
   loadWasmModule,
+  normalizeIndexed,
   normalizeRgba,
   resolveMaxPixels,
   toCodecError,
   type WasmGlue,
 } from './utils.js';
+
+export type { IndexedPngImage, PngCallOptions, PngCodecOptions, PngInput };
 
 export const PNG_MIME_TYPE = 'image/png';
 
@@ -32,10 +43,23 @@ export const PNG_DEFAULTS = {
   // ~6% of zopfli. Levels 2..6 opt into zopfli (seconds to ~12 s for 1080p).
   level: 1,
   maxPixels: DEFAULT_MAX_PIXELS,
-} as const satisfies Required<PngEncodeOptions>;
+} as const satisfies { level: number; maxPixels: number };
 
 /** Positional argument layout of the `encode_png` WASM export. */
 export const PNG_SIGNATURE = ['rgba', 'width', 'height', 'level', 'maxPixels'] as const;
+
+/** Positional argument layout of the `encode_png_indexed` WASM export. */
+export const PNG_INDEXED_SIGNATURE = [
+  'indices',
+  'palette',
+  'width',
+  'height',
+  'level',
+  'maxPixels',
+] as const;
+
+/** Palette-mode default: 256 colours when `colors` is omitted (0 also means 256). */
+export const PNG_PALETTE_DEFAULT_COLORS = 256;
 
 const PNG_GLUE_URL = new URL('./wasm/png/png.js', import.meta.url);
 const PNG_WASM_URL = new URL('./wasm/png/png_bg.wasm', import.meta.url);
@@ -44,6 +68,14 @@ interface PngWasm extends WasmGlue {
   check_dimensions(width: number, height: number, maxPixels: number): void;
   encode_png(
     rgba: Uint8Array,
+    width: number,
+    height: number,
+    level: number,
+    maxPixels: number,
+  ): Uint8Array;
+  encode_png_indexed(
+    indices: Uint8Array,
+    palette: Uint8Array,
     width: number,
     height: number,
     level: number,
@@ -58,20 +90,51 @@ function loadPng(options: WasmLoadOptions = {}): Promise<PngWasm> {
   ) as Promise<PngWasm>;
 }
 
-export type PngCallOptions = PngEncodeOptions & WasmLoadOptions;
+function resolveLevel(level: number | undefined): number {
+  return clampInt(level ?? PNG_DEFAULTS.level, 0, 6, 'level');
+}
 
 /**
- * Encode RGBA8 pixels to PNG.
+ * Encode RGBA8 pixels to PNG, or write an indexed PNG.
  *
- * `level`: 0..1 = fast miniz_oxide, 2..6 = zopfli (3/5/8/12/15 iterations).
+ * - RGBA input → lossless PNG (or lossy palette PNG when `colors` is set).
+ * - Indexed input (`{ indices, palette, width, height }`) → indexed PNG.
+ *
+ * ```ts
+ * const lossless = await encodePng(imageData);
+ * const tiny = await encodePng(imageData, { colors: 256 });      // lossy 8-bit palette
+ * const tiny2 = await encodePng({ ...await quantizeRgba(imageData), level: 1 });
+ * ```
  */
 export async function encodePng(
-  image: RgbaImageInput,
+  image: PngInput,
   options: PngCallOptions = {},
 ): Promise<Uint8Array> {
+  if (isIndexedImage(image)) {
+    return encodePngIndexed(image, options);
+  }
+  if (options.colors !== undefined && options.colors !== 0) {
+    // Lossy palette mode: quantize with `/quantize` (loaded on demand) and
+    // write the indexed PNG — a single RGBA buffer, no intermediate file.
+    const { quantizeRgba } = await import('./quantize.js');
+    const quantized = await quantizeRgba(image, {
+      colors: options.colors,
+      dither: options.dither,
+      maxPixels: options.maxPixels,
+      wasm: options.quantizeWasm,
+      glueUrl: options.quantizeGlueUrl,
+    });
+    return encodePngIndexed(quantized, {
+      level: options.level,
+      maxPixels: options.maxPixels,
+      wasm: options.wasm,
+      glueUrl: options.glueUrl,
+    });
+  }
+
   const { rgba, width, height } = normalizeRgba(image);
   const maxPixels = resolveMaxPixels(options.maxPixels);
-  const level = clampInt(options.level ?? PNG_DEFAULTS.level, 0, 6, 'level');
+  const level = resolveLevel(options.level);
 
   const wasm = await loadPng(options);
   try {
@@ -82,8 +145,36 @@ export async function encodePng(
   }
 }
 
+/**
+ * Write an indexed-colour PNG (color type 3) from palette indices.
+ *
+ * Bit depth is picked from the palette size (1/2/4/8 bits), `PLTE` holds RGB
+ * entries and `tRNS` is written only when the palette has alpha < 255.
+ *
+ * ```ts
+ * const { palette, indices } = await quantizeRgba(imageData, { colors: 256 });
+ * const png = await encodePngIndexed({ palette, indices, width, height });
+ * ```
+ */
+export async function encodePngIndexed(
+  image: IndexedPngImage,
+  options: PngCallOptions = {},
+): Promise<Uint8Array> {
+  const { indices, palette, width, height } = normalizeIndexed(image);
+  const maxPixels = resolveMaxPixels(options.maxPixels);
+  const level = resolveLevel(options.level);
+
+  const wasm = await loadPng(options);
+  try {
+    wasm.check_dimensions(width, height, maxPixels);
+    return wasm.encode_png_indexed(indices, palette, width, height, level, maxPixels);
+  } catch (error) {
+    throw toCodecError(error);
+  }
+}
+
 /** Standalone encoder bound to default options. Does not load WASM until `encode()`. */
-export function createPngEncoder(defaults: PngCallOptions = {}): CodecEncoder<PngCallOptions> {
+export function createPngEncoder(defaults: PngCallOptions = {}): PngEncoder {
   return {
     format: 'png',
     mimeType: PNG_MIME_TYPE,
@@ -91,23 +182,28 @@ export function createPngEncoder(defaults: PngCallOptions = {}): CodecEncoder<Pn
   };
 }
 
-/** Worker codec descriptor for `@gkzlabs/image-compression` v2.1+. */
+/**
+ * Worker codec descriptor for `@gkzlabs/image-compression` v2.1+.
+ *
+ * `pngCodec()` targets `encode_png` (RGBA → PNG). `pngCodec({ indexed: true })`
+ * targets `encode_png_indexed` (`indices, palette, width, height, level,
+ * maxPixels`) — feed it the output of `quantizeCodec()`.
+ */
 export function pngCodec(
-  options: PngCallOptions = {},
-): WorkerCodecDescriptor<Required<PngEncodeOptions>> {
+  options: PngCodecOptions = {},
+): WorkerCodecDescriptor<{ level: number; maxPixels: number }> {
+  const level = resolveLevel(options.level);
+  const maxPixels = resolveMaxPixels(options.maxPixels);
   return {
     kind: 'worker-wasm',
     format: 'png',
     mimeType: PNG_MIME_TYPE,
     glueUrl: String(options.glueUrl ?? PNG_GLUE_URL),
     wasm: options.wasm ?? String(PNG_WASM_URL),
-    entry: 'encode_png',
+    entry: options.indexed ? 'encode_png_indexed' : 'encode_png',
     guard: 'check_dimensions',
-    signature: [...PNG_SIGNATURE],
-    options: {
-      level: clampInt(options.level ?? PNG_DEFAULTS.level, 0, 6, 'level'),
-      maxPixels: resolveMaxPixels(options.maxPixels),
-    },
+    signature: [...(options.indexed ? PNG_INDEXED_SIGNATURE : PNG_SIGNATURE)],
+    options: { level, maxPixels },
   };
 }
 

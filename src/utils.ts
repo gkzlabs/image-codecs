@@ -3,6 +3,7 @@ import {
   DEFAULT_MAX_PIXELS,
   type CodecErrorCode,
   type ImageDataLike,
+  type IndexedPngImage,
   type RawRgbaImage,
   type RgbaData,
   type RgbaImageInput,
@@ -73,6 +74,45 @@ export function normalizeRgba(input: RgbaImageInput): {
   assertDimension(input.width, 'width');
   assertDimension(input.height, 'height');
   return { rgba: toUint8Array(source), width: input.width, height: input.height };
+}
+
+/** Does `input` look like an indexed image (`{ indices, palette, width, height }`)? */
+export function isIndexedImage(input: unknown): input is IndexedPngImage {
+  return (
+    input !== null &&
+    typeof input === 'object' &&
+    'indices' in input &&
+    'palette' in input
+  );
+}
+
+/** Validate an indexed image (`{ indices, palette, width, height }`) before it reaches WASM. */
+export function normalizeIndexed(input: IndexedPngImage): {
+  indices: Uint8Array;
+  palette: Uint8Array;
+  width: number;
+  height: number;
+} {
+  if (input === null || typeof input !== 'object') {
+    throw new CodecError(
+      'INVALID_OPTION',
+      'indexed image must be an object with indices, palette, width and height',
+    );
+  }
+  if (!ArrayBuffer.isView(input.indices)) {
+    throw new CodecError('INVALID_OPTION', 'indexed.indices must be a Uint8Array or Uint8ClampedArray');
+  }
+  if (!ArrayBuffer.isView(input.palette)) {
+    throw new CodecError('INVALID_OPTION', 'indexed.palette must be a Uint8Array or Uint8ClampedArray');
+  }
+  assertDimension(input.width, 'width');
+  assertDimension(input.height, 'height');
+  return {
+    indices: toUint8Array(input.indices),
+    palette: toUint8Array(input.palette),
+    width: input.width,
+    height: input.height,
+  };
 }
 
 /** `undefined` / `0` → default guard; anything else must be a positive integer. */

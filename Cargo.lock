@@ -234,6 +234,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "exoquant"
+version = "0.2.1"
+
+[[package]]
 name = "fast_image_resize"
 version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-avif"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image-codecs-common",
  "ravif",
@@ -306,11 +310,11 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-common"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "image-codecs-jpeg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image-codecs-common",
  "jpeg-encoder",
@@ -319,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "image-codecs-png"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "image-codecs-common",
@@ -330,8 +334,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-codecs-quantize"
+version = "0.2.0"
+dependencies = [
+ "exoquant",
+ "image-codecs-common",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "image-codecs-resize"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fast_image_resize",
  "image-codecs-common",

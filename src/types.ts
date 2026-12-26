@@ -58,9 +58,12 @@ export interface Uint8RgbaImage {
   height: number;
 }
 
-export type CodecFormat = 'avif' | 'png' | 'jpeg' | 'rgba';
+export type CodecFormat = 'avif' | 'png' | 'jpeg' | 'rgba' | 'quantize';
 
 export type ResizeFilter = 'lanczos3' | 'mitchell' | 'bilinear';
+
+/** Dithering mode for palette quantization (default `'floyd-steinberg'`). */
+export type QuantizeDither = 'none' | 'ordered' | 'floyd-steinberg';
 
 export type CodecErrorCode =
   | 'INVALID_DIMENSIONS'
@@ -108,8 +111,68 @@ export interface AvifEncodeOptions extends CommonOptions {
 }
 
 export interface PngEncodeOptions extends CommonOptions {
-  /** 0..=6 — 0..1 fast `miniz_oxide`, 2..=6 `zopfli` (default 2). */
+  /** 0..=6 — 0..1 fast `miniz_oxide`, 2..=6 `zopfli` (default 1). */
   level?: number;
+}
+
+/** Options accepted by `encodePng()` / `createPngEncoder()` / `pngCodec()` / `encodePngIndexed()`. */
+export interface PngCallOptions extends PngEncodeOptions, WasmLoadOptions {
+  /**
+   * Lossy palette PNG: quantize the RGBA input to at most `colors` entries
+   * (2..=256) with the `/quantize` module and write an indexed PNG (color
+   * type 3, 1/2/4/8-bit, `PLTE` + `tRNS`). Omit for lossless RGBA PNG.
+   */
+  colors?: number;
+  /** Dithering for palette mode — default `'floyd-steinberg'`. */
+  dither?: QuantizeDither | boolean | 0 | 1 | 2;
+  /** Optional WASM overrides for the `/quantize` module used by palette mode. */
+  quantizeWasm?: WasmSource;
+  quantizeGlueUrl?: string | URL;
+}
+
+/** Options for `pngCodec()` — `indexed: true` targets `encode_png_indexed`. */
+export interface PngCodecOptions extends PngCallOptions {
+  indexed?: boolean;
+}
+
+/** Indexed PNG input: one palette index per pixel + RGBA palette entries. */
+export interface IndexedPngImage {
+  /** `width * height` palette indices, row-major. */
+  indices: RgbaData;
+  /** RGBA8 palette entries (`4 * n` bytes, 1..=256 entries). */
+  palette: RgbaData;
+  width: number;
+  height: number;
+}
+
+/** Anything `encodePng()` accepts: RGBA pixels or an already-indexed image. */
+export type PngInput = RgbaImageInput | IndexedPngImage;
+
+export interface PngEncoder extends CodecEncoder<PngCallOptions, PngInput> {
+  readonly format: 'png';
+  readonly mimeType: string;
+}
+
+/** Options for `quantizeRgba()` / `quantizeCodec()`. */
+export interface QuantizeEncodeOptions extends CommonOptions {
+  /** Palette size, 2..=256 (default 256; `0` = default). */
+  colors?: number;
+  /** Dithering — default `'floyd-steinberg'`; `false`/`'none'`/`0` disables it. */
+  dither?: QuantizeDither | boolean | 0 | 1 | 2;
+}
+
+/** Result of `quantizeRgba()` — palette + one index per pixel. */
+export interface QuantizedImage {
+  /** RGBA8 palette entries (`4 * colors` bytes). */
+  palette: Uint8Array;
+  /** One palette index per pixel (`width * height` bytes). */
+  indices: Uint8Array;
+  /** Palette entry count (1..=256; unreferenced entries are dropped). */
+  colors: number;
+  width: number;
+  height: number;
+  /** `true` when some palette entry has alpha < 255 (the PNG encoder writes `tRNS`). */
+  hasAlpha: boolean;
 }
 
 export interface JpegEncodeOptions extends CommonOptions {
@@ -144,10 +207,10 @@ export interface EncodedImage {
  * Standalone encoder — usable directly or handed to another library
  * (`Canvas`, `Fabric.js`, `PixiJS`, `Three.js`).
  */
-export interface CodecEncoder<TOptions = unknown> {
+export interface CodecEncoder<TOptions = unknown, TImage = RgbaImageInput> {
   readonly format: CodecFormat;
   readonly mimeType: string | null;
-  encode(image: RgbaImageInput, options?: TOptions): Promise<Uint8Array>;
+  encode(image: TImage, options?: TOptions): Promise<Uint8Array>;
 }
 
 /** Resize encoder: `encode()` returns raw RGBA bytes, `resize()` adds dimensions. */
@@ -158,7 +221,13 @@ export interface ResizeEncoder extends CodecEncoder<ResizeOptions> {
 }
 
 /** wasm-bindgen export names that a worker may call. */
-export type CodecEntry = 'encode_avif' | 'encode_png' | 'encode_jpeg' | 'resize_rgba';
+export type CodecEntry =
+  | 'encode_avif'
+  | 'encode_png'
+  | 'encode_png_indexed'
+  | 'encode_jpeg'
+  | 'resize_rgba'
+  | 'quantize_rgba';
 
 /**
  * Descriptor consumed by `@gkzlabs/image-compression` (`v2.1+`) so a

@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+Phase 2 — Squoosh parity: lossy 8-bit palette PNG, a pure-TS pipeline, and worker descriptors for
+the new steps.
+
+### Added
+
+- `crates/quantize` → `/quantize` (exoquant 0.2, MIT, vendored with a deterministic BTreeMap histogram): `quantize_rgba(rgba, width, height, maxColors, dither, maxPixels)` — 4-channel K-Means (alpha is quantized too), ordered / Floyd–Steinberg / no dither, palette compaction (unused and duplicate entries dropped), exact-palette fast path (≤ `colors` distinct RGBA values → lossless, no K-Means). Returns packed `u32 LE count | indices | RGBA palette`; `maxPixels` guard via `validate_rgba`.
+- `crates/png`: `encode_png_indexed(indices, palette, width, height, level, maxPixels)` — indexed-colour PNG (color type 3) with bit depth 1/2/4/8 chosen from the palette size, `PLTE`, trimmed `tRNS` (omitted when opaque), trailing unused palette entries trimmed, same adaptive-filter + miniz/zopfli pipeline. Adversarial inputs rejected: wrong `indices`/`palette` length, empty or > 256-entry palette, out-of-range index, zero/overflowing dimensions.
+- Subpath `@gkzlabs/image-codecs/quantize`: `quantizeRgba()`, `quantizeCodec()`, `dequantizeRgba()`, `unpackQuantized()`, `QUANTIZE_DEFAULTS`, `QUANTIZE_DITHER_IDS`, `QUANTIZE_SIGNATURE`.
+- Subpath `@gkzlabs/image-codecs/pipeline` (pure TypeScript, **0 WASM**, no static codec imports): `fromRgba(image).pipe(step).encode(encoder)` with `resize()` / `quantize()` steps, `pipe('resize' | 'quantize', options)`, custom function steps, `toRgba()`, `toIndexed()`, `steps`. `encode()` targets: `'png'` (default; indexed PNG for a quantized pipeline), `'jpeg'`, `'avif'` (expands the palette back to RGBA in pure TS), encoder instances, and `WorkerCodecDescriptor`s. One decoded buffer between steps — no intermediate encode/decode.
+- `/png`: `encodePngIndexed()` and indexed input for `encodePng()`; `encodePng(rgba, { colors, dither, quantizeWasm, quantizeGlueUrl })` palette mode (quantizes via a dynamic import of `/quantize`, then writes the indexed PNG); `pngCodec({ indexed: true })` descriptor targeting `encode_png_indexed`; `PNG_INDEXED_SIGNATURE`, `PNG_PALETTE_DEFAULT_COLORS`; `quantizeCodec()` descriptor for `quantize_rgba`.
+- Worker contract additions: `CodecEntry` gains `quantize_rgba` and `encode_png_indexed`; `CodecFormat` gains `quantize`.
+- Indexed PNG inputs: `{ indices, palette, width, height }` accepted by `encodePng()`, validations map to `BUFFER_LENGTH_MISMATCH` / `UNSUPPORTED_OPTION`.
+- Tests: 46 Rust unit tests in the workspace crates — quantize quality/transparency/overflow/determinism, indexed PNG bit depths/`tRNS`/errors (the vendored exoquant adds its own 1 unit + 12 doc tests, so `cargo test --workspace` reports 59) — plus 67 Node tests (quantizer, indexed PNG, palette mode, pipeline, worker-style descriptor drive, security guardrails for quantize + indexed PNG), and 9 Playwright browser tests (lossy PNG is clearly smaller than 32-bit PNG, tRNS transparency through the browser decoder, pipeline resize → quantize → encode) in Chromium, Firefox and WebKit.
+- Benchmarks: quantize, indexed PNG and end-to-end `encodePng({ colors: 256 })` rows in `BENCHMARKS.md` / README.
+- Size budget gate: `quantize ≤ 65 kB` brotli (measured 26.8 kB local).
+- Package exports `./quantize` and `./pipeline` (ESM + `.d.ts`), keywords `quantize`, `palette`, `pngquant`, `pipeline`.
+
+### Changed
+
+- Workspace version 0.2.0 (`image-codecs-common` pin 0.2.0 in every member crate); `CodecEncoder<TOptions, TImage = RgbaImageInput>` gained a second type parameter so `PngEncoder.encode()` accepts indexed input.
+- `createPngEncoder()` returns `PngEncoder` (indexed input accepted); `pngCodec()` accepts `PngCodecOptions` (`indexed`, `colors` ignored for descriptors).
+- Quantizer output is deterministic (vendored exoquant patch) and snaps fully-opaque images to `a = 255` so they never get a stray `tRNS`.
+- CI runs the same gates; `cargo deny check` covers the vendored exoquant (MIT, path dependency).
+
+### Measured sizes (brotli q11, local build — CI re-measures)
+
+| codec    | wasm     | brotli  | budget  |
+| -------- | -------: | ------: | ------: |
+| avif     | 957.0 kB | 267.6 kB | 650 kB |
+| png      | 154.5 kB |  67.3 kB | 140 kB |
+| jpeg     |  46.7 kB |  18.2 kB |  95 kB |
+| resize   |  68.5 kB |  25.0 kB | 110 kB |
+| quantize |  78.0 kB |  26.8 kB |  65 kB |
+
+### Notes
+
+- `exoquant` is vendored (`crates/quantize/vendor/exoquant`, MIT) because upstream's `Histogram` iterates a `HashMap`: identical input could produce a different palette ~1 in 30 runs. The vendored copy swaps it for a `BTreeMap`; `quantize_rgba` is now byte-for-byte reproducible (unit test + Node determinism check).
+- Palette quantization uses `exoquant` (MIT). `imagequant` (GPLv3) remains banned in `deny.toml`.
+- Lossy PNG is 256-colour indexed (8-bit palette), not the optional lossless palette reduction some tools do — pass the same image through `quantizeRgba()` with a generous `colors` to get an exact palette for images that fit.
+
 ## [0.1.0] - 2026-12-26
 
 Phase 1 — core encoders + high-quality resize.
@@ -45,5 +87,6 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.2.0
 [0.1.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.1.0
