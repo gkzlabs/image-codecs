@@ -223,7 +223,9 @@ pub fn flip_rgba_native(
 // ---------------------------------------------------------------------------
 
 fn to_u8(v: f32) -> u8 {
-    v.round().clamp(0.0, 255.0) as u8
+    // `floor(v + 0.5)` = round-half-away-from-zero for v >= 0; the cast
+    // saturates, so this is `round().clamp(0, 255)` without the round call.
+    (v.clamp(0.0, 255.0) + 0.5) as u8
 }
 
 /// Source-over composite of `overlay` onto `base` at integer offset (`x`, `y`)
@@ -438,6 +440,143 @@ fn edge_taps(
     out[x * 4..x * 4 + 4].copy_from_slice(&acc);
 }
 
+/// Sigma at and above which `blur` uses three sliding-window box passes
+/// instead of the exact Gaussian: the 3×3-box variance matches σ², so the
+/// result is O(1) per pixel regardless of radius (σ 64 used to cost 385
+/// Gaussian taps per pixel).
+pub const BOX_SIGMA_MIN: f32 = 8.0;
+
+/// Finish premultiplied f32 rows → straight RGBA8 (`sharpen` folds the unsharp
+/// mask of the original in). Shared by the Gaussian and box paths.
+fn finish_row(acc: &[f32], orig: &[u8], dst: &mut [u8], sharpen: Option<f32>) {
+    match sharpen {
+        None => {
+            for (p, d) in acc.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                d.copy_from_slice(&unpremul_px(p));
+            }
+        }
+        Some(amount) => {
+            for ((p, o), d) in acc
+                .chunks_exact(4)
+                .zip(orig.chunks_exact(4))
+                .zip(dst.chunks_exact_mut(4))
+            {
+                let base = premul_px(o);
+                let a = base[3].clamp(0.0, 255.0);
+                let mut m = [0.0f32; 4];
+                for c in 0..3 {
+                    m[c] = (base[c] + amount * (base[c] - p[c])).clamp(0.0, a);
+                }
+                m[3] = a;
+                d.copy_from_slice(&unpremul_px(&m));
+            }
+        }
+    }
+}
+
+fn finish_plane(
+    plane: &[f32],
+    rgba: &[u8],
+    out: &mut [u8],
+    row_len: usize,
+    height: usize,
+    sharpen: Option<f32>,
+) {
+    for y in 0..height {
+        finish_row(
+            &plane[y * row_len..(y + 1) * row_len],
+            &rgba[y * row_len..(y + 1) * row_len],
+            &mut out[y * row_len..(y + 1) * row_len],
+            sharpen,
+        );
+    }
+}
+
+/// Three separable box passes with sliding windows (O(1) per pixel, radius
+/// independent): horizontal pass in place per row, vertical pass streamed with
+/// one running row of column sums into a second plane (ping-pong), f64
+/// accumulators for exact flat regions. Deterministic.
+fn box_into(
+    rgba: &[u8],
+    out: &mut [u8],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    sharpen: Option<f32>,
+) {
+    let row_len = width * 4;
+    let mut a = vec![0.0f32; row_len * height];
+    let mut b = vec![0.0f32; row_len * height];
+    for (p, o) in rgba.chunks_exact(4).zip(a.chunks_exact_mut(4)) {
+        let v = premul_px(p);
+        o.copy_from_slice(&v);
+    }
+    // Three boxes of odd width w have variance (w² − 1)/4; match σ².
+    let w_box = (((4.0f64 * sigma as f64 * sigma as f64 + 1.0).sqrt()).round() as usize).max(1) | 1;
+    let r = (w_box / 2) as i32;
+    let inv = 1.0f64 / w_box as f64;
+    let mut row = vec![0.0f32; row_len];
+    let mut sums = vec![[0.0f64; 4]; width];
+
+    for _pass in 0..3 {
+        // Horizontal: row → sliding window over a row copy → back into `a`.
+        for y in 0..height {
+            let band = &mut a[y * row_len..(y + 1) * row_len];
+            row.copy_from_slice(band);
+            let mut sum = [0.0f64; 4];
+            for k in 0..w_box {
+                let sx = (k as i32 - r).clamp(0, width as i32 - 1) as usize;
+                for c in 0..4 {
+                    sum[c] += row[sx * 4 + c] as f64;
+                }
+            }
+            for x in 0..width {
+                let d = &mut band[x * 4..x * 4 + 4];
+                for c in 0..4 {
+                    d[c] = (sum[c] * inv) as f32;
+                }
+                let add = (x as i32 + r + 1).clamp(0, width as i32 - 1) as usize;
+                let sub = (x as i32 - r).clamp(0, width as i32 - 1) as usize;
+                for c in 0..4 {
+                    sum[c] += row[add * 4 + c] as f64 - row[sub * 4 + c] as f64;
+                }
+            }
+        }
+        // Vertical: a → b via running column sums, then ping-pong.
+        for x in 0..width {
+            let mut s = [0.0f64; 4];
+            for k in 0..w_box {
+                let sy = (k as i32 - r).clamp(0, height as i32 - 1) as usize;
+                let px = &a[sy * row_len + x * 4..];
+                for c in 0..4 {
+                    s[c] += px[c] as f64;
+                }
+            }
+            sums[x] = s;
+        }
+        for y in 0..height {
+            let (da, db) = (&a, &mut b);
+            let dst = &mut db[y * row_len..(y + 1) * row_len];
+            for x in 0..width {
+                for c in 0..4 {
+                    dst[x * 4 + c] = (sums[x][c] * inv) as f32;
+                }
+            }
+            let add_row = (y as i32 + r + 1).clamp(0, height as i32 - 1) as usize;
+            let sub_row = (y as i32 - r).clamp(0, height as i32 - 1) as usize;
+            let add = &da[add_row * row_len..(add_row + 1) * row_len];
+            let sub = &da[sub_row * row_len..(sub_row + 1) * row_len];
+            for x in 0..width {
+                for c in 0..4 {
+                    sums[x][c] += add[x * 4 + c] as f64 - sub[x * 4 + c] as f64;
+                }
+            }
+        }
+        core::mem::swap(&mut a, &mut b);
+    }
+    finish_plane(&a, rgba, out, row_len, height, sharpen);
+}
+
 /// Separable Gaussian blur engine, also used by `sharpen` (`Some(amount)`).
 ///
 /// Memory: one full-size f32 plane (horizontal pass result) plus two row
@@ -446,6 +585,22 @@ fn edge_taps(
 /// (orig - blur)` per pixel while finishing each row, so the unsharp mask
 /// needs no extra plane either.
 fn blur_into(
+    rgba: &[u8],
+    out: &mut [u8],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    sharpen: Option<f32>,
+) {
+    if sigma >= BOX_SIGMA_MIN {
+        box_into(rgba, out, width, height, sigma, sharpen);
+    } else {
+        gaussian_into(rgba, out, width, height, sigma, sharpen);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gaussian_into(
     rgba: &[u8],
     out: &mut [u8],
     width: usize,
@@ -496,33 +651,12 @@ fn blur_into(
                 add_scaled(&mut acc, src, w);
             }
         }
-        // Finish the row straight to RGBA8 (un-premultiply, optional unsharp).
-        let orig = &rgba[y * row_len..(y + 1) * row_len];
-        let dst = &mut out[y * row_len..(y + 1) * row_len];
-        match sharpen {
-            None => {
-                for (p, d) in acc.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-                    d.copy_from_slice(&unpremul_px(p));
-                }
-            }
-            Some(amount) => {
-                for ((p, o), d) in acc
-                    .chunks_exact(4)
-                    .zip(orig.chunks_exact(4))
-                    .zip(dst.chunks_exact_mut(4))
-                {
-                    // unsharp mask on premultiplied channels, alpha unchanged
-                    let base = premul_px(o);
-                    let a = base[3].clamp(0.0, 255.0);
-                    let mut m = [0.0f32; 4];
-                    for c in 0..3 {
-                        m[c] = (base[c] + amount * (base[c] - p[c])).clamp(0.0, a);
-                    }
-                    m[3] = a;
-                    d.copy_from_slice(&unpremul_px(&m));
-                }
-            }
-        }
+        finish_row(
+            &acc,
+            &rgba[y * row_len..(y + 1) * row_len],
+            &mut out[y * row_len..(y + 1) * row_len],
+            sharpen,
+        );
     }
 }
 
@@ -1153,5 +1287,50 @@ mod tests {
         assert_eq!(out.len(), rgba.len());
         let out = blur_rgba_native(&rgba, 8, 8, 1e9, DEFAULT_MAX_PIXELS).unwrap();
         assert_eq!(out.len(), rgba.len());
+    }
+
+    #[test]
+    fn box_blur_is_close_to_gaussian_and_deterministic() {
+        let (w, h) = (48u32, 32u32);
+        let rgba = image(w, h, |x, y| {
+            [
+                ((x * 37 + y * 11) % 256) as u8,
+                ((x * 13 + y * 29) % 256) as u8,
+                ((x + y) * 7 % 256) as u8,
+                255,
+            ]
+        });
+        let boxed = blur_rgba_native(&rgba, w, h, 8.0, DEFAULT_MAX_PIXELS).unwrap();
+        let mut reference = vec![0u8; rgba.len()];
+        gaussian_into(&rgba, &mut reference, w as usize, h as usize, 8.0, None);
+        let mae: f64 = boxed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| (*a as i32 - *b as i32).abs() as f64)
+            .sum::<f64>()
+            / boxed.len() as f64;
+        println!("3-box vs Gaussian sigma 8 MAE = {mae:.2}");
+        assert!(mae < 6.0, "3-box approximation drifted: MAE {mae}");
+        let again = blur_rgba_native(&rgba, w, h, 8.0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(boxed, again, "box path must be deterministic");
+
+        let flat = image(32, 32, |_, _| [100, 150, 200, 255]);
+        assert_eq!(
+            blur_rgba_native(&flat, 32, 32, 12.0, DEFAULT_MAX_PIXELS).unwrap(),
+            flat
+        );
+        let big = blur_rgba_native(&rgba, w, h, 1e9, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(big.len(), rgba.len());
+        let alpha = image(8, 4, |x, _| {
+            if x < 4 {
+                [255, 0, 0, 0]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        let out = blur_rgba_native(&alpha, 8, 4, 8.0, DEFAULT_MAX_PIXELS).unwrap();
+        for px in out.chunks_exact(4) {
+            assert!(px[0] <= 2, "red bled through alpha-0 pixels: {px:?}");
+        }
     }
 }

@@ -11,6 +11,9 @@
 //! * taps outside the image are dropped and the remaining weights renormalised
 //! * alpha is premultiplied before resampling and unpremultiplied after
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32::*;
+
 /// Resampling kernel. The discriminant matches `RESIZE_FILTER_IDS` in `src/resize.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kernel {
@@ -96,14 +99,31 @@ fn srgb_to_linear(c: u8) -> f32 {
     }
 }
 
+/// 4097-entry table of the sRGB transfer function (linear → sRGB) with linear
+/// interpolation — replaces one `powf` per channel per output pixel (1.5M+ powf
+/// calls on a 1080p half-size resize) while staying within ±0.05 of an 8-bit step.
+const SRGB_LUT_N: usize = 4096;
+
+fn build_srgb_out_lut() -> Vec<f32> {
+    (0..=SRGB_LUT_N)
+        .map(|i| {
+            let x = i as f32 / SRGB_LUT_N as f32;
+            if x <= 0.0031308 {
+                x * 12.92
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            }
+        })
+        .collect()
+}
+
 #[inline]
-fn linear_to_srgb_u8(x: f32) -> u8 {
+fn linear_to_srgb_u8(lut: &[f32], x: f32) -> u8 {
     let x = x.clamp(0.0, 1.0);
-    let s = if x <= 0.0031308 {
-        x * 12.92
-    } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
-    };
+    let pos = x * SRGB_LUT_N as f32;
+    let i = (pos as usize).min(SRGB_LUT_N - 1);
+    let frac = pos - i as f32;
+    let s = lut[i] + (lut[i + 1] - lut[i]) * frac;
     (s * 255.0 + 0.5) as u8
 }
 
@@ -160,30 +180,51 @@ fn build_taps(src: usize, dst: usize, kernel: Kernel) -> Vec<Taps> {
 }
 
 /// Horizontal pass: `src` (sw × sh × 4 f32, premultiplied) → `dst` (dw × sh × 4).
+/// Each output pixel accumulates its RGBA taps in one `f32x4` on wasm32
+/// SIMD128 (same tap order as the scalar fallback, so results are bit-identical).
 fn pass_horizontal(src: &[f32], sw: usize, sh: usize, dw: usize, kernel: Kernel, dst: &mut [f32]) {
     let taps = build_taps(sw, dw, kernel);
     for y in 0..sh {
         let row_in = &src[y * sw * 4..(y + 1) * sw * 4];
         let row_out = &mut dst[y * dw * 4..(y + 1) * dw * 4];
         for (x, tap) in taps.iter().enumerate() {
-            let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for (k, &w) in tap.weights.iter().enumerate() {
-                let px = (tap.start + k) * 4;
-                r += row_in[px] * w;
-                g += row_in[px + 1] * w;
-                b += row_in[px + 2] * w;
-                a += row_in[px + 3] * w;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                let mut acc = f32x4_splat(0.0);
+                for (k, &w) in tap.weights.iter().enumerate() {
+                    let px = (tap.start + k) * 4;
+                    // SAFETY: px + 4 <= row_in.len() (taps are clamped to sw); unaligned 16-byte load.
+                    unsafe {
+                        let v = v128_load(row_in.as_ptr().add(px) as *const v128);
+                        acc = f32x4_add(acc, f32x4_mul(v, f32x4_splat(w)));
+                    }
+                }
+                // SAFETY: x < dw → x*4 + 4 <= row_out.len().
+                unsafe { v128_store(row_out.as_mut_ptr().add(x * 4) as *mut v128, acc) };
             }
-            let out = x * 4;
-            row_out[out] = r;
-            row_out[out + 1] = g;
-            row_out[out + 2] = b;
-            row_out[out + 3] = a;
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for (k, &w) in tap.weights.iter().enumerate() {
+                    let px = (tap.start + k) * 4;
+                    r += row_in[px] * w;
+                    g += row_in[px + 1] * w;
+                    b += row_in[px + 2] * w;
+                    a += row_in[px + 3] * w;
+                }
+                let out = x * 4;
+                row_out[out] = r;
+                row_out[out + 1] = g;
+                row_out[out + 2] = b;
+                row_out[out + 3] = a;
+            }
         }
     }
 }
 
 /// Vertical pass: `src` (w × sh × 4 f32) → `out` RGBA8 sRGB (w × dh × 4).
+/// Accumulates one destination row at a time into an L1-resident f32 buffer
+/// (`f32x4` per RGBA pixel on wasm32 SIMD128) and finishes straight to sRGB.
 fn pass_vertical_to_srgb(
     src: &[f32],
     w: usize,
@@ -193,23 +234,48 @@ fn pass_vertical_to_srgb(
     out: &mut [u8],
 ) {
     let taps = build_taps(sh, dh, kernel);
+    let row_len = w * 4;
+    let mut acc = vec![0.0f32; row_len];
+    let lut = build_srgb_out_lut();
     for (y, tap) in taps.iter().enumerate() {
+        acc.fill(0.0);
+        for (k, &wt) in tap.weights.iter().enumerate() {
+            let src_row = &src[(tap.start + k) * row_len..(tap.start + k + 1) * row_len];
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                let wv = f32x4_splat(wt);
+                let mut i = 0;
+                while i + 4 <= row_len {
+                    // SAFETY: i + 4 <= row_len; unaligned 16-byte load/store.
+                    unsafe {
+                        let v = v128_load(src_row.as_ptr().add(i) as *const v128);
+                        let a = v128_load(acc.as_ptr().add(i) as *const v128);
+                        v128_store(
+                            acc.as_mut_ptr().add(i) as *mut v128,
+                            f32x4_add(a, f32x4_mul(v, wv)),
+                        );
+                    }
+                    i += 4;
+                }
+                for j in i..row_len {
+                    acc[j] += src_row[j] * wt;
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            for (a, s) in acc.iter_mut().zip(src_row.iter()) {
+                *a += *s * wt;
+            }
+        }
         let row_out = &mut out[y * w * 4..(y + 1) * w * 4];
         for x in 0..w {
-            let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for (k, &wt) in tap.weights.iter().enumerate() {
-                let px = ((tap.start + k) * w + x) * 4;
-                r += src[px] * wt;
-                g += src[px + 1] * wt;
-                b += src[px + 2] * wt;
-                a += src[px + 3] * wt;
-            }
+            let p = &acc[x * 4..x * 4 + 4];
+            let a = p[3];
             let o = x * 4;
             if a > 1e-6 {
                 let inv = 1.0 / a;
-                row_out[o] = linear_to_srgb_u8(r * inv);
-                row_out[o + 1] = linear_to_srgb_u8(g * inv);
-                row_out[o + 2] = linear_to_srgb_u8(b * inv);
+                row_out[o] = linear_to_srgb_u8(&lut, p[0] * inv);
+                row_out[o + 1] = linear_to_srgb_u8(&lut, p[1] * inv);
+                row_out[o + 2] = linear_to_srgb_u8(&lut, p[2] * inv);
             } else {
                 row_out[o] = 0;
                 row_out[o + 1] = 0;
@@ -234,14 +300,20 @@ pub fn resize_linear(
     let (sw, sh) = (src_w as usize, src_h as usize);
     let (dw, dh) = (dst_w as usize, dst_h as usize);
 
-    // sRGB → linear, premultiplied by alpha.
+    // sRGB → linear, premultiplied by alpha. The 256-entry table is exact
+    // (same formula, evaluated once per code value) and removes up to 3 powf
+    // calls per source pixel.
+    let mut srgb_lut = [0f32; 256];
+    for (i, slot) in srgb_lut.iter_mut().enumerate() {
+        *slot = srgb_to_linear(i as u8);
+    }
     let mut linear = vec![0f32; sw * sh * 4];
     for (i, px) in rgba.chunks_exact(4).enumerate() {
         let a = px[3] as f32 / 255.0;
         let o = i * 4;
-        linear[o] = srgb_to_linear(px[0]) * a;
-        linear[o + 1] = srgb_to_linear(px[1]) * a;
-        linear[o + 2] = srgb_to_linear(px[2]) * a;
+        linear[o] = srgb_lut[px[0] as usize] * a;
+        linear[o + 1] = srgb_lut[px[1] as usize] * a;
+        linear[o + 2] = srgb_lut[px[2] as usize] * a;
         linear[o + 3] = a;
     }
 

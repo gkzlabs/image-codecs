@@ -43,7 +43,7 @@ sure the original message arrived.
 - **Memory safety** — all codecs are Rust compiled to `wasm32-unknown-unknown`; the WASM sandbox
   bounds every load/store, so a malformed input cannot read outside the module's linear memory.
   The workspace crates use `unsafe` only for wasm32 SIMD128 vector accesses (`v128_load` /
-  `v128_store` of 16-byte pixel/scanline chunks in `/png` row filters and `/ops` blur/sharpen),
+  `v128_store` of 16-byte pixel/scanline chunks in `/png` row filters, `/ops` blur/sharpen and `/resize` linear-light resampling),
   each inside a bounds-checked loop (`i + 16 <= len` / `x + radius < width`) with a SAFETY comment;
   native builds use the scalar fallbacks and compile no `unsafe` at all.
 - **No dynamic code generation** — no Emscripten, no `new Function`, no `eval`. The browser test
@@ -66,8 +66,9 @@ sure the original message arrived.
   must lie inside the image, `rotate` accepts only 90/180/270, `opacity` 0..=1, `blur` sigma
   0..=64 (kernel radius ≤ 192 px), `sharpen` sigma 0.1..=10 / amount 0..=10, `trim` tolerance
   0..=255. `blur`/`sharpen` keep one premultiplied f32 plane (16 bytes/pixel) plus two row
-  buffers and write straight to the RGBA8 output; `composite` copies the base — the same
-  `maxPixels` tuning applies on memory-bound runtimes.
+  buffers and write straight to the RGBA8 output; `blur` at σ ≥ 8 uses three sliding-window box
+  passes over two f32 planes (32 bytes/pixel) with O(1) cost per pixel in the radius;
+  `composite` copies the base — the same `maxPixels` tuning applies on memory-bound runtimes.
 - **SVG parsing (untrusted markup)** — `usvg`/`roxmltree` parse the markup with no filesystem,
   network or font access: `resources_dir` is unset, no font database is compiled in (text is
   ignored), embedded raster image decoders are disabled, and no external resource is fetched. The
@@ -87,9 +88,10 @@ sure the original message arrived.
   used as an unchecked offset into `PLTE` / `tRNS`.
 - **Quantizer memory** — `quantize_rgba` runs behind the same `check_dimensions` guard, and its
   `colors` argument is clamped to 2..=256 (a 256-entry palette, never user-sized). Heap use is
-  bounded and independent of the number of distinct colours: a fixed histogram grid (~0.9 MB
-  opaque / ~2.3 MB with alpha), a nearest-colour table (32 kB or 64 kB), a `u64`-summed per-bin
-  accumulator, and two Floyd–Steinberg error rows (12 bytes/pixel of width).
+  bounded and independent of the number of distinct colours: a fixed histogram grid (~0.5 MB
+  opaque / ~1.3 MB with alpha up to 16M pixels, 1–2.6 MB above that for u64 sums), an eager
+  nearest-colour table (32 kB or 64 kB), and two Floyd–Steinberg error rows (12 bytes/pixel of
+  width).
 - **Deterministic output** — `exoquant` is vendored with a `BTreeMap` histogram and the quantizer
   remaps through an integer fixed-point lookup table (no float hashing, no hash iteration order), so
   identical input always yields identical bytes (no random palette variation, no

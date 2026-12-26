@@ -128,6 +128,10 @@ fn paeth(a: i32, b: i32, c: i32) -> i32 {
 /// Row filter: `out[i] = cur[i] - pred` with wrapping arithmetic, 16 bytes at
 /// a time on wasm32 SIMD128 for None/Sub/Up/Average and scalar for Paeth
 /// (Paeth's per-byte neighbour selection does not vectorise cleanly).
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    allow(dead_code)
+)]
 fn filter_row(kind: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) {
     let len = cur.len();
     match kind {
@@ -256,6 +260,175 @@ fn score(row: &[u8]) -> u64 {
     row.iter().map(|&b| (b as i8).unsigned_abs() as u64).sum()
 }
 
+/// wasm32 SIMD128 fused filter + score: writes the filtered row to `out` and
+/// returns the min-sum heuristic (sum of `|residual|` as signed bytes) while
+/// the residual is still in a register — no second read pass over `out`.
+/// Paeth is vectorised 16 bytes per step in two 8-lane i16 halves (the
+/// predictor is one of a/b/c, chosen with compare + select masks and narrowed
+/// unsigned via the `-128` bias trick).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn filter_row_and_score(kind: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) -> u64 {
+    let len = cur.len();
+    let mut lo = u32x4_splat(0);
+    let mut hi = u32x4_splat(0);
+    let mut tail_sum: u64 = 0;
+    #[inline]
+    fn acc(lo: &mut v128, hi: &mut v128, r: v128) {
+        let a = i8x16_abs(r);
+        *lo = u32x4_add(*lo, u32x4_extend_low_u16x8(u16x8_extend_low_u8x16(a)));
+        *hi = u32x4_add(*hi, u32x4_extend_high_u16x8(u16x8_extend_high_u8x16(a)));
+    }
+    match kind {
+        FILTER_SUB => {
+            let head = bpp.min(len);
+            for i in 0..head {
+                out[i] = cur[i];
+                tail_sum += (cur[i] as i8).unsigned_abs() as u64;
+            }
+            let mut i = head;
+            while i.saturating_add(16) <= len {
+                // SAFETY: i + 16 <= len, i >= bpp → both 16-byte loads in bounds.
+                unsafe {
+                    let x = v128_load(cur.as_ptr().add(i) as *const v128);
+                    let a = v128_load(cur.as_ptr().add(i - bpp) as *const v128);
+                    let r = i8x16_sub(x, a);
+                    v128_store(out.as_mut_ptr().add(i) as *mut v128, r);
+                    acc(&mut lo, &mut hi, r);
+                }
+                i += 16;
+            }
+            for j in i..len {
+                let r = cur[j].wrapping_sub(cur[j - bpp]);
+                out[j] = r;
+                tail_sum += (r as i8).unsigned_abs() as u64;
+            }
+        }
+        FILTER_UP => {
+            let mut i = 0;
+            while i + 16 <= len {
+                // SAFETY: i + 16 <= len for both rows (same length).
+                unsafe {
+                    let x = v128_load(cur.as_ptr().add(i) as *const v128);
+                    let b = v128_load(prev.as_ptr().add(i) as *const v128);
+                    let r = i8x16_sub(x, b);
+                    v128_store(out.as_mut_ptr().add(i) as *mut v128, r);
+                    acc(&mut lo, &mut hi, r);
+                }
+                i += 16;
+            }
+            for j in i..len {
+                let r = cur[j].wrapping_sub(prev[j]);
+                out[j] = r;
+                tail_sum += (r as i8).unsigned_abs() as u64;
+            }
+        }
+        FILTER_AVG => {
+            let head = bpp.min(len);
+            for i in 0..head {
+                let r = cur[i].wrapping_sub(prev[i] >> 1);
+                out[i] = r;
+                tail_sum += (r as i8).unsigned_abs() as u64;
+            }
+            let mut i = head;
+            while i.saturating_add(16) <= len {
+                // SAFETY: i + 16 <= len and i >= bpp → loads in bounds.
+                unsafe {
+                    let x = v128_load(cur.as_ptr().add(i) as *const v128);
+                    let a = v128_load(cur.as_ptr().add(i - bpp) as *const v128);
+                    let b = v128_load(prev.as_ptr().add(i) as *const v128);
+                    let avg = u8x16_add(v128_and(a, b), u8x16_shr(v128_xor(a, b), 1));
+                    let r = i8x16_sub(x, avg);
+                    v128_store(out.as_mut_ptr().add(i) as *mut v128, r);
+                    acc(&mut lo, &mut hi, r);
+                }
+                i += 16;
+            }
+            for j in i..len {
+                let pred = ((cur[j - bpp] as u16 + prev[j] as u16) >> 1) as u8;
+                let r = cur[j].wrapping_sub(pred);
+                out[j] = r;
+                tail_sum += (r as i8).unsigned_abs() as u64;
+            }
+        }
+        FILTER_PAETH => {
+            // First pixel: a = 0, c = 0 → predictor is prev[i] (see paeth()).
+            let head = bpp.min(len);
+            for i in 0..head {
+                let r = cur[i].wrapping_sub(prev[i]);
+                out[i] = r;
+                tail_sum += (r as i8).unsigned_abs() as u64;
+            }
+            let mut i = head;
+            // Need 16 valid bytes at i - bpp, i, i + 8 - bpp and i + 8.
+            while i + 24 <= len {
+                // SAFETY: all four 16-byte loads start <= i - bpp + ... <= len - 16.
+                unsafe {
+                    let xv = v128_load(cur.as_ptr().add(i) as *const v128);
+                    let av = v128_load(cur.as_ptr().add(i - bpp) as *const v128);
+                    let bv = v128_load(prev.as_ptr().add(i) as *const v128);
+                    let cv = v128_load(prev.as_ptr().add(i - bpp) as *const v128);
+                    let half = |a: v128, b: v128, c: v128, low: bool| -> v128 {
+                        let (a16, b16, c16) = if low {
+                            (
+                                u16x8_extend_low_u8x16(a),
+                                u16x8_extend_low_u8x16(b),
+                                u16x8_extend_low_u8x16(c),
+                            )
+                        } else {
+                            (
+                                u16x8_extend_high_u8x16(a),
+                                u16x8_extend_high_u8x16(b),
+                                u16x8_extend_high_u8x16(c),
+                            )
+                        };
+                        // a,b,c are 0..255; p = a + b - c in i16
+                        let a16 = i16x8_sub(a16, i16x8_splat(0));
+                        let b16 = i16x8_sub(b16, i16x8_splat(0));
+                        let c16 = i16x8_sub(c16, i16x8_splat(0));
+                        let p = i16x8_sub(i16x8_add(a16, b16), c16);
+                        let pa = i16x8_abs(i16x8_sub(p, a16));
+                        let pb = i16x8_abs(i16x8_sub(p, b16));
+                        let pc = i16x8_abs(i16x8_sub(p, c16));
+                        let cond_a = v128_and(i16x8_le(pa, pb), i16x8_le(pa, pc));
+                        let cond_b = i16x8_le(pb, pc);
+                        let pred_bc = v128_or(v128_and(cond_b, b16), v128_andnot(c16, cond_b));
+                        let pred = v128_or(v128_and(cond_a, a16), v128_andnot(pred_bc, cond_a));
+                        pred
+                    };
+                    let p_lo = half(av, bv, cv, true);
+                    let p_hi = half(av, bv, cv, false);
+                    // pred 0..255 → bias by -128, narrow signed, xor 0x80 → u8
+                    let bias = i16x8_splat(128);
+                    let p_lo = i16x8_sub(p_lo, bias);
+                    let p_hi = i16x8_sub(p_hi, bias);
+                    let narrowed = i8x16_narrow_i16x8(p_lo, p_hi);
+                    let pred_u8 = v128_xor(narrowed, u8x16_splat(0x80));
+                    let r = i8x16_sub(xv, pred_u8);
+                    v128_store(out.as_mut_ptr().add(i) as *mut v128, r);
+                    acc(&mut lo, &mut hi, r);
+                }
+                i += 16;
+            }
+            for j in i..len {
+                let x = cur[j] as i32;
+                let a = cur[j - bpp] as i32;
+                let b = prev[j] as i32;
+                let c = prev[j - bpp] as i32;
+                let r = (x - paeth(a, b, c)) as u8;
+                out[j] = r;
+                tail_sum += (r as i8).unsigned_abs() as u64;
+            }
+        }
+        _ => {}
+    }
+    let sum = u32x4_add(lo, hi);
+    let vec_sum = (u32x4_extract_lane::<0>(sum)
+        + u32x4_extract_lane::<1>(sum)
+        + u32x4_extract_lane::<2>(sum)
+        + u32x4_extract_lane::<3>(sum)) as u64;
+    vec_sum + tail_sum
+}
+
 /// Build the filtered raw stream: one filter byte + filtered row per scanline.
 fn build_scanlines(pixels: &[u8], width: usize, height: usize, bpp: usize) -> Vec<u8> {
     let row_len = width * bpp;
@@ -270,8 +443,13 @@ fn build_scanlines(pixels: &[u8], width: usize, height: usize, bpp: usize) -> Ve
         let mut best_kind = FILTER_NONE;
         let mut best_score = score(cur);
         for kind in [FILTER_SUB, FILTER_UP, FILTER_AVG, FILTER_PAETH] {
-            filter_row(kind, cur, &prev, bpp, &mut scratch);
-            let s = score(&scratch);
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let s = filter_row_and_score(kind, cur, &prev, bpp, &mut scratch);
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            let s = {
+                filter_row(kind, cur, &prev, bpp, &mut scratch);
+                score(&scratch)
+            };
             if s < best_score {
                 best_score = s;
                 best_kind = kind;

@@ -135,72 +135,97 @@ fn exact_palette(rgba: &[u8], colors: usize) -> Option<(Vec<Color>, Vec<u8>)> {
     Some((palette, indices))
 }
 
+/// Histogram bin: count + exact channel sums in one cache-friendly record.
+/// `S` is `u32` for images up to 16M pixels (max sum 16M × 255 < u32::MAX)
+/// and `u64` above that, so 1080p/4K inputs use the smaller 16–20 byte bin.
+#[derive(Clone, Copy, Default)]
+struct Bin<S> {
+    count: u32,
+    sums: [S; 4],
+}
+
+fn build_histogram_opaque<S>(rgba: &[u8]) -> Vec<(Color, usize)>
+where
+    S: Copy + Default + From<u8> + std::ops::AddAssign + Into<u64>,
+{
+    let mut bins = vec![Bin::<S>::default(); OPAQUE_BINS];
+    for px in rgba.chunks_exact(4) {
+        let idx = (((px[0] as usize) >> 3) << 10)
+            | (((px[1] as usize) >> 3) << 5)
+            | ((px[2] as usize) >> 3);
+        let b = &mut bins[idx];
+        b.count += 1;
+        b.sums[0] += S::from(px[0]);
+        b.sums[1] += S::from(px[1]);
+        b.sums[2] += S::from(px[2]);
+    }
+    let mut out = Vec::with_capacity(4096);
+    for b in bins.iter() {
+        if b.count == 0 {
+            continue;
+        }
+        let c = b.count as u64;
+        let mean = |s: S| -> u8 { ((s.into() + c / 2) / c) as u8 };
+        out.push((
+            Color::new(mean(b.sums[0]), mean(b.sums[1]), mean(b.sums[2]), 255),
+            b.count as usize,
+        ));
+    }
+    out
+}
+
+fn build_histogram_alpha<S>(rgba: &[u8]) -> Vec<(Color, usize)>
+where
+    S: Copy + Default + From<u8> + std::ops::AddAssign + Into<u64>,
+{
+    let mut bins = vec![Bin::<S>::default(); ALPHA_BINS];
+    for px in rgba.chunks_exact(4) {
+        let idx = (((px[0] as usize) >> 4) << 12)
+            | (((px[1] as usize) >> 4) << 8)
+            | (((px[2] as usize) >> 4) << 4)
+            | ((px[3] as usize) >> 4);
+        let b = &mut bins[idx];
+        b.count += 1;
+        b.sums[0] += S::from(px[0]);
+        b.sums[1] += S::from(px[1]);
+        b.sums[2] += S::from(px[2]);
+        b.sums[3] += S::from(px[3]);
+    }
+    let mut out = Vec::with_capacity(4096);
+    for b in bins.iter() {
+        if b.count == 0 {
+            continue;
+        }
+        let c = b.count as u64;
+        let mean = |s: S| -> u8 { ((s.into() + c / 2) / c) as u8 };
+        out.push((
+            Color::new(
+                mean(b.sums[0]),
+                mean(b.sums[1]),
+                mean(b.sums[2]),
+                mean(b.sums[3]),
+            ),
+            b.count as usize,
+        ));
+    }
+    out
+}
+
 /// Count pixels into a fixed colour grid; one weighted mean colour per used
 /// bin, in bin order (deterministic).
 fn build_histogram(rgba: &[u8], opaque: bool) -> Vec<(Color, usize)> {
-    let bins = if opaque { OPAQUE_BINS } else { ALPHA_BINS };
-    let mut counts = vec![0u32; bins];
-    // u64 channel sums: at 50M pixels a single bin can exceed u32 * 255.
-    let nsum = if opaque { 3 } else { 4 };
-    let mut sums = vec![0u64; bins * nsum];
-    for px in rgba.chunks_exact(4) {
-        let (bin, r, g, b, a) = if opaque {
-            (
-                (((px[0] as usize) >> 3) << 10)
-                    | (((px[1] as usize) >> 3) << 5)
-                    | ((px[2] as usize) >> 3),
-                px[0] as u64,
-                px[1] as u64,
-                px[2] as u64,
-                0u64,
-            )
+    let pixels = rgba.len() / 4;
+    if opaque {
+        if pixels <= 16_000_000 {
+            build_histogram_opaque::<u32>(rgba)
         } else {
-            (
-                (((px[0] as usize) >> 4) << 12)
-                    | (((px[1] as usize) >> 4) << 8)
-                    | (((px[2] as usize) >> 4) << 4)
-                    | ((px[3] as usize) >> 4),
-                px[0] as u64,
-                px[1] as u64,
-                px[2] as u64,
-                px[3] as u64,
-            )
-        };
-        counts[bin] += 1;
-        let base = bin * nsum;
-        sums[base] += r;
-        sums[base + 1] += g;
-        sums[base + 2] += b;
-        if !opaque {
-            sums[base + 3] += a;
+            build_histogram_opaque::<u64>(rgba)
         }
+    } else if pixels <= 16_000_000 {
+        build_histogram_alpha::<u32>(rgba)
+    } else {
+        build_histogram_alpha::<u64>(rgba)
     }
-    let mut out = Vec::with_capacity(4096);
-    for (bin, &c) in counts.iter().enumerate() {
-        if c == 0 {
-            continue;
-        }
-        let c64 = c as u64;
-        let base = bin * nsum;
-        let mean = |s: u64| ((s + c64 / 2) / c64) as u8;
-        let (r, g, b, a) = if opaque {
-            (
-                mean(sums[base]),
-                mean(sums[base + 1]),
-                mean(sums[base + 2]),
-                255,
-            )
-        } else {
-            (
-                mean(sums[base]),
-                mean(sums[base + 1]),
-                mean(sums[base + 2]),
-                mean(sums[base + 3]),
-            )
-        };
-        out.push((Color::new(r, g, b, a), c as usize));
-    }
-    out
 }
 
 /// Drop unreferenced palette entries, merge identical RGBA entries and remap
@@ -241,61 +266,6 @@ fn dist4(r: i32, g: i32, b: i32, a: i32, p: &[i32; 4]) -> i32 {
     WR * dr * dr + WG * dg * dg + WB * db * db + WA * da * da
 }
 
-/// Nearest palette entry for every 5:5:5 RGB cell, queried at `query_alpha`
-/// (255 for opaque images; the alpha term is still part of the metric so a
-/// semi-transparent palette entry can win when there is no close opaque one).
-fn build_lut_rgb(pal: &[[i32; 4]], query_alpha: i32) -> Vec<u8> {
-    let mut lut = vec![0u8; 1 << 15];
-    for b in 0..32 {
-        let bv = b * 8 + 4;
-        for g in 0..32 {
-            let gv = g * 8 + 4;
-            for r in 0..32 {
-                let rv = r * 8 + 4;
-                let mut best = 0usize;
-                let mut best_d = i32::MAX;
-                for (i, p) in pal.iter().enumerate() {
-                    let d = dist4(rv, gv, bv, query_alpha, p);
-                    if d < best_d {
-                        best_d = d;
-                        best = i;
-                    }
-                }
-                lut[((b << 10) | (g << 5) | r) as usize] = best as u8;
-            }
-        }
-    }
-    lut
-}
-
-/// Nearest palette entry for every 4:4:4:4 RGBA cell.
-fn build_lut_rgba(pal: &[[i32; 4]]) -> Vec<u8> {
-    let mut lut = vec![0u8; 1 << 16];
-    for a in 0..16 {
-        let av = a * 16 + 8;
-        for b in 0..16 {
-            let bv = b * 16 + 8;
-            for g in 0..16 {
-                let gv = g * 16 + 8;
-                for r in 0..16 {
-                    let rv = r * 16 + 8;
-                    let mut best = 0usize;
-                    let mut best_d = i32::MAX;
-                    for (i, p) in pal.iter().enumerate() {
-                        let d = dist4(rv, gv, bv, av, p);
-                        if d < best_d {
-                            best_d = d;
-                            best = i;
-                        }
-                    }
-                    lut[((a << 12) | (b << 8) | (g << 4) | r) as usize] = best as u8;
-                }
-            }
-        }
-    }
-    lut
-}
-
 #[inline]
 fn cell3(r: i32, g: i32, b: i32) -> usize {
     (((b.clamp(0, 255) as usize) >> 3) << 10)
@@ -311,15 +281,49 @@ fn cell4(r: i32, g: i32, b: i32, a: i32) -> usize {
         | ((r.clamp(0, 255) as usize) >> 4)
 }
 
-#[inline]
-fn to_ch(v: f32) -> i32 {
-    (v.clamp(0.0, 255.0) + 0.5) as i32
+/// Eager nearest-colour table: every cell stores the palette index of the
+/// nearest entry at the cell centre under the weighted fixed-point distance
+/// (RGB 5:5:5 cells = 32 kB for opaque images, RGBA 4:4:4:4 = 64 kB otherwise).
+/// Integer compares only, so the table is identical on every target.
+fn build_lut(palette: &[Color], opaque: bool) -> Vec<u8> {
+    let pal: Vec<[i32; 4]> = palette
+        .iter()
+        .map(|c| [c.r as i32, c.g as i32, c.b as i32, c.a as i32])
+        .collect();
+    let bits: i32 = if opaque { 5 } else { 4 };
+    let n_cells = 1usize << (bits * if opaque { 3 } else { 4 });
+    let mut lut = vec![0u8; n_cells];
+    for idx in 0..n_cells {
+        let (rv, gv, bv, av) = if opaque {
+            let r = (idx & 31) as i32 * 8 + 4;
+            let g = ((idx >> 5) & 31) as i32 * 8 + 4;
+            let b = ((idx >> 10) & 31) as i32 * 8 + 4;
+            (r, g, b, 255)
+        } else {
+            let r = (idx & 15) as i32 * 16 + 8;
+            let g = ((idx >> 4) & 15) as i32 * 16 + 8;
+            let b = ((idx >> 8) & 15) as i32 * 16 + 8;
+            let a = ((idx >> 12) & 15) as i32 * 16 + 8;
+            (r, g, b, a)
+        };
+        let mut best = 0usize;
+        let mut best_d = i32::MAX;
+        for (i, p) in pal.iter().enumerate() {
+            let d = dist4(rv, gv, bv, av, p);
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        lut[idx] = best as u8;
+    }
+    lut
 }
 
 const BAYER: [f32; 4] = [-0.375, 0.125, 0.375, -0.125];
 
-/// Map every pixel to a palette index using the prebuilt nearest-colour table
-/// and the requested dither mode.
+/// Map every pixel to a palette index using the nearest-colour table and the
+/// requested dither mode.
 fn remap_indices(
     rgba: &[u8],
     width: usize,
@@ -328,26 +332,26 @@ fn remap_indices(
     dither: u8,
     opaque: bool,
 ) -> Vec<u8> {
-    let pal4: Vec<[i32; 4]> = palette
-        .iter()
-        .map(|c| [c.r as i32, c.g as i32, c.b as i32, c.a as i32])
-        .collect();
-    let (lut, min_alpha): (Vec<u8>, usize) = if opaque {
-        (build_lut_rgb(&pal4, 255), 0)
+    let lut = build_lut(palette, opaque);
+    let min_alpha: usize = if opaque {
+        0
     } else {
-        let min_alpha = palette
+        palette
             .iter()
             .enumerate()
             .min_by_key(|(i, c)| (c.a, *i))
             .map(|(i, _)| i)
-            .unwrap_or(0);
-        (build_lut_rgba(&pal4), min_alpha)
+            .unwrap_or(0)
     };
     let mut out = vec![0u8; width * height];
 
     match dither {
         DITHER_ORDERED => {
             // Per-entry gap to the closest other palette colour (channel units).
+            let pal4: Vec<[i32; 4]> = palette
+                .iter()
+                .map(|c| [c.r as i32, c.g as i32, c.b as i32, c.a as i32])
+                .collect();
             let gaps: Vec<f32> = pal4
                 .iter()
                 .enumerate()
@@ -369,13 +373,6 @@ fn remap_indices(
                     }
                 })
                 .collect();
-            let lookup = |r: i32, g: i32, b: i32, a: i32| -> usize {
-                if opaque {
-                    lut[cell3(r, g, b)] as usize
-                } else {
-                    lut[cell4(r, g, b, a)] as usize
-                }
-            };
             for y in 0..height {
                 let row = y * width;
                 for x in 0..width {
@@ -390,15 +387,27 @@ fn remap_indices(
                         out[row + x] = min_alpha as u8;
                         continue;
                     }
-                    let k0 = lookup(r, g, b, a);
+                    let k0 = if opaque {
+                        lut[cell3(r, g, b)] as usize
+                    } else {
+                        lut[cell4(r, g, b, a)] as usize
+                    };
                     let off = gaps[k0] * BAYER[(x & 1) | ((y & 1) << 1)] * 0.75;
-                    let idx = lookup(
-                        (r as f32 + off) as i32,
-                        (g as f32 + off) as i32,
-                        (b as f32 + off) as i32,
-                        a,
-                    );
-                    out[row + x] = idx as u8;
+                    let idx = if opaque {
+                        lut[cell3(
+                            (r as f32 + off) as i32,
+                            (g as f32 + off) as i32,
+                            (b as f32 + off) as i32,
+                        )]
+                    } else {
+                        lut[cell4(
+                            (r as f32 + off) as i32,
+                            (g as f32 + off) as i32,
+                            (b as f32 + off) as i32,
+                            a,
+                        )]
+                    };
+                    out[row + x] = idx;
                 }
             }
             out
@@ -424,25 +433,16 @@ fn remap_indices(
             out
         }
         _ => {
-            // Floyd–Steinberg error diffusion on f32 RGB; alpha is looked up
-            // per pixel (never diffused) and transparent pixels emit no error.
-            let pal_f: Vec<[f32; 3]> = palette
-                .iter()
-                .map(|c| [c.r as f32, c.g as f32, c.b as f32])
-                .collect();
-            let mut cur = vec![[0f32; 3]; width];
-            let mut next = vec![[0f32; 3]; width];
-            let lookup = |r: i32, g: i32, b: i32, a: i32| -> usize {
-                if opaque {
-                    lut[cell3(r, g, b)] as usize
-                } else {
-                    lut[cell4(r, g, b, a)] as usize
-                }
-            };
-            const W0: f32 = 7.0 / 16.0;
-            const W1: f32 = 3.0 / 16.0;
-            const W2: f32 = 5.0 / 16.0;
-            const W3: f32 = 1.0 / 16.0;
+            // Floyd–Steinberg error diffusion in integer fixed point (error
+            // stored in 1/16 of a channel step): `err = value·16 - palette·16`,
+            // diffuse 7/16 right, 3/16 down-left, 5/16 down, 1/16 down-right.
+            // Alpha is looked up per pixel (never diffused) and fully
+            // transparent pixels emit no error.
+            let pr: Vec<i32> = palette.iter().map(|c| c.r as i32).collect();
+            let pg: Vec<i32> = palette.iter().map(|c| c.g as i32).collect();
+            let pb: Vec<i32> = palette.iter().map(|c| c.b as i32).collect();
+            let mut cur = vec![0i32; width * 3];
+            let mut next = vec![0i32; width * 3];
             for y in 0..height {
                 let row = y * width;
                 for x in 0..width {
@@ -452,35 +452,46 @@ fn remap_indices(
                         out[row + x] = min_alpha as u8;
                         continue;
                     }
-                    let cf = [
-                        (rgba[o] as f32 + cur[x][0]).clamp(0.0, 255.0),
-                        (rgba[o + 1] as f32 + cur[x][1]).clamp(0.0, 255.0),
-                        (rgba[o + 2] as f32 + cur[x][2]).clamp(0.0, 255.0),
-                    ];
-                    let r = to_ch(cf[0]);
-                    let g = to_ch(cf[1]);
-                    let b = to_ch(cf[2]);
-                    let idx = lookup(r, g, b, a);
+                    let i = x * 3;
+                    let vr = (rgba[o] as i32) * 16 + cur[i];
+                    let vg = (rgba[o + 1] as i32) * 16 + cur[i + 1];
+                    let vb = (rgba[o + 2] as i32) * 16 + cur[i + 2];
+                    let r = ((vr + 8) >> 4).clamp(0, 255);
+                    let g = ((vg + 8) >> 4).clamp(0, 255);
+                    let b = ((vb + 8) >> 4).clamp(0, 255);
+                    let idx = if opaque {
+                        lut[cell3(r, g, b)] as usize
+                    } else {
+                        lut[cell4(r, g, b, a)] as usize
+                    };
                     out[row + x] = idx as u8;
-                    let p = pal_f[idx];
-                    let e = [cf[0] - p[0], cf[1] - p[1], cf[2] - p[2]];
+                    let er = vr - (pr[idx] << 4);
+                    let eg = vg - (pg[idx] << 4);
+                    let eb = vb - (pb[idx] << 4);
                     if x + 1 < width {
-                        let nx = cur[x + 1];
-                        cur[x + 1] = [nx[0] + e[0] * W0, nx[1] + e[1] * W0, nx[2] + e[2] * W0];
+                        let j = i + 3;
+                        cur[j] += (er * 7) >> 4;
+                        cur[j + 1] += (eg * 7) >> 4;
+                        cur[j + 2] += (eb * 7) >> 4;
                     }
                     if x > 0 {
-                        let q = next[x - 1];
-                        next[x - 1] = [q[0] + e[0] * W1, q[1] + e[1] * W1, q[2] + e[2] * W1];
+                        let j = i - 3;
+                        next[j] += (er * 3) >> 4;
+                        next[j + 1] += (eg * 3) >> 4;
+                        next[j + 2] += (eb * 3) >> 4;
                     }
-                    let q = next[x];
-                    next[x] = [q[0] + e[0] * W2, q[1] + e[1] * W2, q[2] + e[2] * W2];
+                    next[i] += (er * 5) >> 4;
+                    next[i + 1] += (eg * 5) >> 4;
+                    next[i + 2] += (eb * 5) >> 4;
                     if x + 1 < width {
-                        let q = next[x + 1];
-                        next[x + 1] = [q[0] + e[0] * W3, q[1] + e[1] * W3, q[2] + e[2] * W3];
+                        let j = i + 3;
+                        next[j] += er >> 4;
+                        next[j + 1] += eg >> 4;
+                        next[j + 2] += eb >> 4;
                     }
                 }
                 core::mem::swap(&mut cur, &mut next);
-                next.fill([0.0f32; 3]);
+                next.fill(0);
             }
             out
         }
