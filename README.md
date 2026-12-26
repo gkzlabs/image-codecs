@@ -419,7 +419,7 @@ Each call also accepts `wasm` and `glueUrl` to override where the WASM comes fro
 | --- | ---: | --- | --- |
 | `quality` | 50 | 1..100 | Quantizer for color and alpha (clamped) |
 | `speed` | 6 | 1..10 | 1 = slowest/smallest … 10 = fastest; 8-bit AV1 output |
-| `maxPixels` | 50 000 000 | > 0 | Rust guard, source only (`0` = default) |
+| `maxPixels` | 50 000 000 | integer ≥ 1 | Rust guard, source only (omit/`undefined` = default; `0`/fractions rejected) |
 | `wasm`, `glueUrl` | bundled | — | Override WASM source |
 
 ### `encodePng(image, options?) → Promise<Uint8Array>`
@@ -809,7 +809,7 @@ npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
 npm run test:rust       # cargo test --workspace  (71 workspace tests + 13 vendored exoquant tests/doctests)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (90 tests, incl. WebGPU probe/fallback mocks)
+npm test                # Vitest, Node (91 tests, incl. WebGPU probe/fallback mocks)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
 npm run test:webgpu     # builds, then WebGPU accelerator spec (3 tests per browser; Chromium gets --enable-unsafe-webgpu)
 npm run check:size      # brotli budgets

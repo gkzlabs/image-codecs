@@ -720,6 +720,28 @@ describe('Security guardrails', () => {
     }
   });
 
+  it('rejects sub-1 and non-integer maxPixels with INVALID_OPTION (no silent default guard)', async () => {
+    const img = photo(8, 8);
+    for (const maxPixels of [0.5, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      for (const call of [
+        () => encodePng(img, { level: 0, maxPixels }),
+        () => encodeJpeg(img, { maxPixels }),
+        () => encodeAvif(img, { maxPixels, speed: 10 }),
+        () => resizeRgba(img, { width: 4, height: 4, maxPixels }),
+        () => quantizeRgba(img, { maxPixels }),
+      ]) {
+        await expect(call()).rejects.toMatchObject({
+          name: 'CodecError',
+          code: 'INVALID_OPTION',
+        });
+      }
+    }
+    // 1 is a valid guard: 64 pixels > 1 → TOO_MANY_PIXELS (not INVALID_OPTION)
+    await expect(resizeRgba(img, { width: 4, height: 4, maxPixels: 1 })).rejects.toMatchObject({
+      code: 'TOO_MANY_PIXELS',
+    });
+  });
+
   it('rejects wrong buffer length on every codec', async () => {
     const short = { rgba: new Uint8Array(1023), width: 32, height: 32 };
     for (const call of [

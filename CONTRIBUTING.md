@@ -81,7 +81,7 @@ a `.wasm` meaningfully, say so in the PR description and justify it.
 
 ## Code style
 
-- Rust: `cargo fmt` defaults, no `unsafe` in workspace crates, comments explain *why*.
+- Rust: `cargo fmt` defaults, comments explain *why*. `unsafe` is allowed only for wasm32 SIMD128 vector accesses inside `#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]` blocks, and every block needs a `// SAFETY:` comment proving the bounds — native builds compile the scalar fallbacks and contain no `unsafe` at all (see `SECURITY.md`).
 - TypeScript: strict mode, ESM with `.js` specifiers in source, no runtime dependencies.
 - Keep error codes stable (`CodecError.code`) — tests and consumers switch on them.
 - Public API additions need a line in `README.md` and `CHANGELOG.md` under `## [Unreleased]`.

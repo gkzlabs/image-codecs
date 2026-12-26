@@ -116,13 +116,15 @@ export function normalizeIndexed(input: IndexedPngImage): {
   };
 }
 
-/** `undefined` / `0` → default guard; anything else must be a positive integer. */
+/** `undefined` → default guard; anything else must be a finite positive integer.
+ *  Sub-1 values (e.g. `0.5`, `0`) are rejected instead of flooring to `0`, which
+ *  the Rust side would interpret as "use the default 50M guard". */
 export function resolveMaxPixels(value?: number): number {
-  if (value === undefined || value === 0) return DEFAULT_MAX_PIXELS;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new CodecError('INVALID_OPTION', `maxPixels must be a positive number, got ${String(value)}`);
+  if (value === undefined) return DEFAULT_MAX_PIXELS;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new CodecError('INVALID_OPTION', `maxPixels must be a positive integer, got ${String(value)}`);
   }
-  return Math.min(Math.floor(value), 0xffff_ffff);
+  return Math.min(value, 0xffff_ffff);
 }
 
 export function clampInt(value: number, min: number, max: number, name: string): number {

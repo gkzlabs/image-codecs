@@ -52,7 +52,17 @@ every codec; brotli budgets unchanged).
 - **Docs** — README (memory guard paragraph, PNG/resize notes, size table, benchmark table,
   roadmap 3.4, "Pure Rust" wording now notes the documented SIMD `unsafe` blocks), SECURITY
   (PNG and resize peak-memory notes), this entry.
-- Tests: 71 workspace Rust and 90 Node tests pass; `cargo fmt --check`, `cargo deny check` clean.
+- **Validation fix (B1)** — `resolveMaxPixels()` now rejects non-integer or sub-1 values
+  (`0.5`, `0`, `-1`, `1.5`, `NaN`, `Infinity`) with `CodecError('INVALID_OPTION')`. Previously
+  `0.5` was floored to `0`, which the Rust side reads as "default 50 000 000", silently
+  disabling the guard; `maxPixels: 0` is no longer accepted as "default" in JS (`undefined`
+  still means the default). New Node test covers all codecs; README option row updated.
+- **Docs / bench hygiene (B4, B5)** — `CONTRIBUTING.md` `unsafe` policy now matches
+  `SECURITY.md` (allowed only inside `#[cfg(all(target_arch = "wasm32", target_feature =
+  "simd128"))]` blocks with a `// SAFETY:` comment; native builds compile no `unsafe`), and the
+  benchmark fixture `makeImage()` moved to `bench/image.mjs`, imported by both `bench/run.mjs`
+  and `bench/mem-probe.mjs` so timing and peak-memory rows can never drift apart.
+- Tests: 71 workspace Rust and 91 Node tests pass; `cargo fmt --check`, `cargo deny check` clean.
 
 ## [0.6.0] - 2026-12-26
 
