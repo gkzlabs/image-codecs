@@ -35,7 +35,7 @@ Phase 1 — core encoders + high-quality resize.
 | codec  | wasm     | brotli  | budget  |
 | ------ | -------: | ------: | ------: |
 | avif   | 957.0 kB | 267.1 kB | 650 kB |
-| png    | 151.0 kB |  66.0 kB | 140 kB |
+| png    | 150.2 kB |  65.8 kB | 140 kB |
 | jpeg   |  46.8 kB |  18.3 kB |  95 kB |
 | resize |  68.7 kB |  25.1 kB | 110 kB |
 
