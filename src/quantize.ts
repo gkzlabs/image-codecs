@@ -22,6 +22,7 @@ import {
   type Uint8RgbaImage,
   type WasmLoadOptions,
   type WorkerCodecDescriptor,
+  type WasmSource,
 } from './types.js';
 import {
   clampInt,
@@ -189,6 +190,18 @@ export function dequantizeRgba(image: QuantizedImage): Uint8RgbaImage {
  * const png = await encodePngIndexed({ palette, indices, width, height });
  * ```
  */
+/**
+ * Instantiate the quantize WASM module ahead of time (optional).
+ *
+ * Accepts a pre-compiled `WebAssembly.Module` (compile once, share across
+ * workers), a URL / `Response` / `BufferSource`, or nothing for the bundled
+ * binary. Idempotent and concurrency-safe — the first call starts loading and
+ * every later call (sequential or concurrent) reuses that promise/instance.
+ */
+export async function init(source?: WasmSource): Promise<void> {
+  await loadWasmModule(QUANTIZE_GLUE_URL, source ?? QUANTIZE_WASM_URL);
+}
+
 export async function quantizeRgba(
   image: RgbaImageInput,
   options: QuantizeCallOptions = {},

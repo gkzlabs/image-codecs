@@ -27,6 +27,7 @@ import {
   type Uint8RgbaImage,
   type WasmLoadOptions,
   type WorkerCodecDescriptor,
+  type WasmSource,
 } from './types.js';
 import {
   clampFloat,
@@ -174,6 +175,18 @@ export function resolveGravity(
  * const { rgba, width, height } = await cropRgba(imageData, { x: 10, y: 10, width: 200, height: 100 });
  * ```
  */
+/**
+ * Instantiate the ops WASM module ahead of time (optional).
+ *
+ * Accepts a pre-compiled `WebAssembly.Module` (compile once, share across
+ * workers), a URL / `Response` / `BufferSource`, or nothing for the bundled
+ * binary. Idempotent and concurrency-safe — the first call starts loading and
+ * every later call (sequential or concurrent) reuses that promise/instance.
+ */
+export async function init(source?: WasmSource): Promise<void> {
+  await loadWasmModule(OPS_GLUE_URL, source ?? OPS_WASM_URL);
+}
+
 export async function cropRgba(
   image: RgbaImageInput,
   options: CropOptions & WasmLoadOptions,

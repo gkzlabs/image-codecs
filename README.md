@@ -382,6 +382,42 @@ const png3 = await encodePng(image, { wasm: module });
 
 `WasmSource = string | URL | Response | ArrayBuffer | ArrayBufferView | WebAssembly.Module`.
 
+```ts
+import { init } from '@gkzlabs/image-codecs/png';
+
+await init(module); // WebAssembly.Module (or URL / string / Response / BufferSource)
+const png4 = await encodePng(image); // reuses the instance — no re-instantiation
+```
+
+### Sharing a compiled module — `init(source?)`
+
+Every WASM subpath (`/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`) exports
+`init(source?) → Promise<void>` as an optional pre-initialiser. It accepts a pre-compiled
+`WebAssembly.Module` (compile once — it can be structured-cloned to Workers), a URL / string /
+`Response` / `BufferSource`, or nothing for the bundled default. It is **idempotent and
+concurrency-safe**: the first call starts loading and concurrent or later calls reuse the same
+load promise/instance (no second instantiation, no extra WASM memory). `encode*()` and
+`resizeRgba()` keep lazy auto-init and the `{ wasm, glueUrl }` overrides when `init()` is not used.
+
+```ts
+// main thread
+import { init as initAvif, avifCodec } from '@gkzlabs/image-codecs/avif';
+
+const module = await WebAssembly.compile(avifBytes);
+await initAvif(module);
+const descriptor = avifCodec({ wasm: module }); // WorkerPool / WorkerCodecDescriptor: no recompile per worker
+```
+
+The package also exports the raw assets so `import.meta.resolve()` / bundler asset imports work
+without hitting `ERR_PACKAGE_PATH_NOT_EXPORTED`:
+
+```ts
+import.meta.resolve('@gkzlabs/image-codecs/wasm/avif/avif_bg.wasm'); // → dist/wasm/avif/avif_bg.wasm
+import.meta.resolve('@gkzlabs/image-codecs/wasm/avif/avif.js');     // glue ES module
+```
+
+`./dist/wasm/*` is also exported as an alias for older import paths.
+
 ### 4. Edge / Cloudflare Workers
 
 No `fs` is touched when you pass bytes or a module. Import the `.wasm` as compiled WASM and hand
@@ -389,7 +425,7 @@ it over:
 
 ```ts
 import { encodeAvif } from '@gkzlabs/image-codecs/avif';
-import avifWasm from '@gkzlabs/image-codecs/dist/wasm/avif/avif_bg.wasm'; // wrangler `CompiledWasm`
+import avifWasm from '@gkzlabs/image-codecs/wasm/avif/avif_bg.wasm'; // wrangler `CompiledWasm`
 
 export default {
   async fetch(request: Request) {
@@ -407,6 +443,7 @@ Deno and Bun work the same as Node (the default loader uses `fs.readFile` for `f
 Every subpath exports:
 
 - a standalone function — `encodeAvif()` / `encodePng()` / `encodeJpeg()` / `resizeRgba()`
+- a module pre-initialiser — `init(source?)` (idempotent, accepts `WebAssembly.Module` / URL / string / `Response` / `BufferSource`)
 - an encoder factory — `createAvifEncoder(defaults)` → `{ format, mimeType, encode(image, options?) }`
 - a worker codec descriptor — `avifCodec(options)` / `pngCodec()` / `jpegCodec()` / `lanczos3Codec()`
 
@@ -698,9 +735,9 @@ Bundlers: the default URLs are `new URL('./wasm/<codec>/<codec>.js', import.meta
 `import.meta.url` or inlines assets, pass explicit URLs:
 
 ```ts
-// Vite
-import pngGlueUrl from '@gkzlabs/image-codecs/dist/wasm/png/png.js?url';
-import pngWasmUrl from '@gkzlabs/image-codecs/dist/wasm/png/png_bg.wasm?url';
+// Vite — package exports cover both the glue and the binary
+import pngGlueUrl from '@gkzlabs/image-codecs/wasm/png/png.js?url';
+import pngWasmUrl from '@gkzlabs/image-codecs/wasm/png/png_bg.wasm?url';
 
 const png = await encodePng(image, { glueUrl: pngGlueUrl, wasm: pngWasmUrl });
 ```
@@ -809,7 +846,7 @@ npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
 npm run test:rust       # cargo test --workspace  (71 workspace tests + 13 vendored exoquant tests/doctests)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (91 tests, incl. WebGPU probe/fallback mocks)
+npm test                # Vitest, Node (95 tests, incl. WebGPU probe/fallback mocks and init/module-sharing)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
 npm run test:webgpu     # builds, then WebGPU accelerator spec (3 tests per browser; Chromium gets --enable-unsafe-webgpu)
 npm run check:size      # brotli budgets
@@ -834,6 +871,7 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | 3.2 | v0.5.0 | Optional WebGPU accelerator (`/webgpu`: `probeWebGpu`, `createWebGpuAccelerator`, WGSL compute shaders, GPU-resident pipeline runs, auto-fallback to WASM) — **done** |
 | 3.3 | v0.6.0 | Performance pass 2: `wasm-opt -O3` for avif/ops, PNG level 1 streaming `flate2`+`zlib-rs`, SIMD128 quantize LUT / Floyd register diffusion, SIMD128 ops `finish_row` + composite, peak-WASM-memory benchmarks — **done** |
 | 3.4 | v0.6.1 | Memory + free-wins pass: linear-light resize row ring-buffer (peak 59.3 → 11.9 MB, −40% time), PNG RGBA borrow (peak 33.9 → 25.6 MB), `svg` `wasm-opt -O3`, AVIF opaque path verified already automatic in ravif — **done** |
+| 3.5 | v0.6.2 | WorkerPool support: `init(source?)` on every WASM subpath (accepts `WebAssembly.Module`, idempotent + concurrent dedupe), `./wasm/*` (+ `./dist/wasm/*`) package exports — **done** |
 | 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
 
 ## License

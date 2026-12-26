@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-26
+
+WorkerPool / `WorkerCodecDescriptor` support for `@gkzlabs/image-compression` v2.1.0 (patch,
+non-breaking for existing callers; no WASM binary changes).
+
+### Added
+
+- **`init(source?)` on every WASM subpath** (`/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`,
+  `/ops`, `/svg`) — optional pre-initialiser returning `Promise<void>`. Accepts a pre-compiled
+  `WebAssembly.Module` (compile once, share across workers), a URL / string / `Response` /
+  `BufferSource`, or nothing for the bundled binary. Idempotent and concurrency-safe: the first
+  call starts loading; concurrent and later calls reuse the same load promise/instance (no
+  re-instantiation, no extra WASM memory). `encode*()` / `resizeRgba()` keep lazy auto-init and
+  the `{ wasm, glueUrl }` overrides unchanged.
+- **Package exports for the WASM assets** — `"./wasm/*": "./dist/wasm/*"` (plus
+  `"./dist/wasm/*": "./dist/wasm/*"` alias for existing docs/imports), so
+  `import.meta.resolve('@gkzlabs/image-codecs/wasm/avif/avif_bg.wasm')` and the glue
+  `…/wasm/avif/avif.js` resolve instead of throwing `ERR_PACKAGE_PATH_NOT_EXPORTED` in Node ESM,
+  Vite, and webpack 5.
+- Verified all seven wasm-bindgen glue modules (`dist/wasm/<codec>/<codec>.js`) and every
+  `dist/*.js` entry have no top-level `window` / `document` references, so
+  `await import(/* @vite-ignore */ descriptor.glueUrl)` works in a Module Worker (the Playwright
+  worker test already imports a glue module this way with a shared `WebAssembly.Module`).
+
+### Tests
+
+- New `tests/init.spec.ts` (Vitest, 4 tests, added to `vitest.config.ts`):
+  - `init(module)` → `encodeAvif` / `encodePng` / `encodeJpeg` output is byte-identical to the
+    auto-init path (fresh glue instance via `BufferSource`).
+  - `Promise.all([init(m), init(m), init(m)])` followed by repeated `init(m)` calls instantiates
+    exactly once (`vi.spyOn(WebAssembly, 'instantiate')` called 1 time).
+  - `init` accepts `WebAssembly.Module` / `Response` / file-URL string / `BufferSource` /
+    no argument across `/resize`, `/quantize`, `/ops`, `/svg`.
+  - Package exports resolve all 7 wasm binaries and glue modules to existing `dist/wasm/...` files.
+- Node suite is now 95 tests (91 + 4); README documents `init(source?)`, shared-module Worker
+  usage and the new export paths; roadmap 3.5.
+
 ## [0.6.1] - 2026-12-26
 
 Memory + free-wins pass (kept only measured wins; no API changes, output bytes unchanged for
@@ -263,7 +300,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.2
 [0.6.1]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.1
 [0.6.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.6.0
 [0.5.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.5.0

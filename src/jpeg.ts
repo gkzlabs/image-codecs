@@ -13,6 +13,7 @@ import {
   type RgbaImageInput,
   type WasmLoadOptions,
   type WorkerCodecDescriptor,
+  type WasmSource,
 } from './types.js';
 import {
   clampInt,
@@ -76,6 +77,18 @@ export type JpegCallOptions = JpegEncodeOptions & WasmLoadOptions;
  * const jpeg = await encodeJpeg(imageData, { quality: 78, chromaSubsampling: '4:2:0' });
  * ```
  */
+/**
+ * Instantiate the JPEG WASM module ahead of time (optional).
+ *
+ * Accepts a pre-compiled `WebAssembly.Module` (compile once, share across
+ * workers), a URL / `Response` / `BufferSource`, or nothing for the bundled
+ * binary. Idempotent and concurrency-safe — the first call starts loading and
+ * every later call (sequential or concurrent) reuses that promise/instance.
+ */
+export async function init(source?: WasmSource): Promise<void> {
+  await loadWasmModule(JPEG_GLUE_URL, source ?? JPEG_WASM_URL);
+}
+
 export async function encodeJpeg(
   image: RgbaImageInput,
   options: JpegCallOptions = {},

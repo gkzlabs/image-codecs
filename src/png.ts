@@ -21,6 +21,7 @@ import {
   type PngInput,
   type WasmLoadOptions,
   type WorkerCodecDescriptor,
+  type WasmSource,
 } from './types.js';
 import {
   clampInt,
@@ -107,6 +108,18 @@ function resolveLevel(level: number | undefined): number {
  * const tiny2 = await encodePng({ ...await quantizeRgba(imageData), level: 1 });
  * ```
  */
+/**
+ * Instantiate the PNG WASM module ahead of time (optional).
+ *
+ * Accepts a pre-compiled `WebAssembly.Module` (compile once, share across
+ * workers), a URL / `Response` / `BufferSource`, or nothing for the bundled
+ * binary. Idempotent and concurrency-safe — the first call starts loading and
+ * every later call (sequential or concurrent) reuses that promise/instance.
+ */
+export async function init(source?: WasmSource): Promise<void> {
+  await loadWasmModule(PNG_GLUE_URL, source ?? PNG_WASM_URL);
+}
+
 export async function encodePng(
   image: PngInput,
   options: PngCallOptions = {},

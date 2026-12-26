@@ -22,6 +22,7 @@ import {
   type Uint8RgbaImage,
   type WasmLoadOptions,
   type WorkerCodecDescriptor,
+  type WasmSource,
 } from './types.js';
 import {
   loadWasmModule,
@@ -133,6 +134,18 @@ function svgBytes(svg: SvgInput): Uint8Array {
  * const { rgba, width, height } = await rasterizeSvg(svgMarkup, { width: 400, fitTo: 'contain', background: [255, 255, 255, 255] });
  * ```
  */
+/**
+ * Instantiate the SVG WASM module ahead of time (optional).
+ *
+ * Accepts a pre-compiled `WebAssembly.Module` (compile once, share across
+ * workers), a URL / `Response` / `BufferSource`, or nothing for the bundled
+ * binary. Idempotent and concurrency-safe — the first call starts loading and
+ * every later call (sequential or concurrent) reuses that promise/instance.
+ */
+export async function init(source?: WasmSource): Promise<void> {
+  await loadWasmModule(SVG_GLUE_URL, source ?? SVG_WASM_URL);
+}
+
 export async function rasterizeSvg(
   svg: SvgInput,
   options: SvgCallOptions = {},
