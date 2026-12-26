@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureAllBundles } from './bundle-size.mjs';
 import { psnrRgb, ssimRgb } from './quality.mjs';
-import { runNodeSmoke } from './run-node.mjs';
+import { runNodeSmoke, runNodeJob, decodeOutput, NODE_CANDIDATES, ensureUiSmokeInput } from './run-node.mjs';
 import { runBrowserSmoke } from './run-browser.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -73,6 +73,34 @@ for (const r of node.rows) {
 check('Node: lossless PNG rows SSIM=1 / PSNR=∞', ['gkzlabs-png-l1', 'gkzlabs-png-l2', 'jsquash-png', 'jsquash-png-oxipng'].every((c) => nodeBy[c]?.quality?.ssim === 1 && nodeBy[c]?.quality?.psnr === Infinity));
 check('Node: resize cross-candidate SSIM computed', finite(nodeBy['gkzlabs-resize']?.qualityVsJsquash?.ssim), JSON.stringify(nodeBy['gkzlabs-resize']?.qualityVsJsquash ?? null));
 check('Node: capability-only rows present', nodeBy['gkzlabs-png-quantize']?.capabilityOnly === true && nodeBy['gkzlabs-resize-linear']?.capabilityOnly === true);
+
+// --- 2b) Lossless PNG must preserve the UI fixture's alpha channel exactly -----
+const uiInput = ensureUiSmokeInput();
+const uiSrc = readFileSync(uiInput.path);
+let uiAlphaPixels = 0;
+for (let i = 3; i < uiSrc.length; i += 4) if (uiSrc[i] !== 255) uiAlphaPixels++;
+check('UI smoke crop contains semi-transparent pixels', uiAlphaPixels > 0, `count=${uiAlphaPixels}`);
+for (const candidate of ['gkzlabs-png-l1', 'jsquash-png', 'jsquash-png-oxipng']) {
+  const job = runNodeJob(candidate, {
+    inputPath: uiInput.path,
+    width: uiInput.width,
+    height: uiInput.height,
+    options: NODE_CANDIDATES[candidate].options,
+    tag: 'smoke-ui',
+  });
+  if (job.error) {
+    check(`Alpha lossless ${candidate}: encode`, false, job.error);
+    continue;
+  }
+  const decoded = await decodeOutput('png', readFileSync(job.result.outPath));
+  let diff = 0;
+  for (let i = 0; i < uiSrc.length; i++) if (uiSrc[i] !== decoded.rgba[i]) diff++;
+  check(`Alpha lossless ${candidate}: RGBA byte-identical`, diff === 0, `${diff} differing bytes`);
+  check(
+    `Alpha lossless ${candidate}: peak RSS via /usr/bin/time -l`,
+    finite(job.result.peakRss?.bytes) && job.result.peakRss.bytes > 10 * 1024 * 1024,
+  );
+}
 
 // --- 3) Browser (Playwright Chromium) matrix ---------------------------------
 console.log('\n== Browser smoke (Playwright Chromium, COOP/COEP, 480×270 crop) ==');

@@ -145,9 +145,7 @@ fn filter_row(kind: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) {
         FILTER_SUB => {
             // first pixel row: no left neighbour
             let head = bpp.min(len);
-            for i in 0..head {
-                out[i] = cur[i];
-            }
+            out[..head].copy_from_slice(&cur[..head]);
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             {
                 // SAFETY: i + 16 <= len, and i >= bpp so cur[i - bpp..i - bpp + 16] is in bounds.
@@ -562,8 +560,10 @@ fn deflate(raw: &[u8], level: u8) -> Result<Vec<u8>, String> {
 }
 
 fn zopfli_compress(raw: &[u8], iterations: u64) -> Result<Vec<u8>, String> {
-    let mut opts = zopfli::Options::default();
-    opts.iteration_count = NonZeroU64::new(iterations.max(1)).unwrap();
+    let opts = zopfli::Options {
+        iteration_count: NonZeroU64::new(iterations.max(1)).unwrap(),
+        ..zopfli::Options::default()
+    };
     let mut out = Vec::new();
     zopfli::compress(opts, zopfli::Format::Zlib, raw, &mut out)
         .map_err(|e| format!("{}: zopfli: {e}", CodecError::EncodeFailed.code()))?;
@@ -631,9 +631,9 @@ pub fn encode_png_native(
     let pixels: &[u8] = &pixels;
     let bpp = mode.channels();
     let idat = if level == 1 {
-        stream_deflate_level1(&pixels, width as usize, height as usize, bpp)?
+        stream_deflate_level1(pixels, width as usize, height as usize, bpp)?
     } else {
-        let raw = build_scanlines(&pixels, width as usize, height as usize, bpp);
+        let raw = build_scanlines(pixels, width as usize, height as usize, bpp);
         deflate(&raw, level)?
     };
 

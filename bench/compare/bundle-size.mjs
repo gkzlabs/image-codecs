@@ -15,7 +15,6 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolve as resolvePath } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -142,6 +141,10 @@ export const BUNDLE_ENTRIES = {
     avif: {
       entry: `${benchRoot}/node_modules/@jsquash/avif/encode.js`,
       includeDynamic: ['./codec/enc/avif_enc.js'],
+      // Inside a crossOriginIsolated page jsquash picks its MT build instead.
+      alternates: {
+        'mt-browser': { includeDynamic: ['./codec/enc/avif_enc_mt.js'] },
+      },
     },
     jpeg: { entry: `${benchRoot}/node_modules/@jsquash/jpeg/encode.js` },
     png: { entry: `${benchRoot}/node_modules/@jsquash/png/encode.js` },
@@ -172,6 +175,23 @@ export function measureBundle(family, codec) {
     (acc, f) => ({ raw: acc.raw + f.raw, gzip: acc.gzip + f.gzip, brotli: acc.brotli + f.brotli }),
     { raw: 0, gzip: 0, brotli: 0 },
   );
+  const alternates = {};
+  for (const [name, alt] of Object.entries(spec.alternates ?? {})) {
+    const altTraced = traceClosure([spec.entry], {
+      includeDynamic: alt.includeDynamic,
+      excludeUrl: alt.excludeUrl ?? spec.excludeUrl,
+    });
+    const altFiles = altTraced.files.map(compressFile);
+    const altTotal = altFiles.reduce(
+      (acc, f) => ({ raw: acc.raw + f.raw, gzip: acc.gzip + f.gzip, brotli: acc.brotli + f.brotli }),
+      { raw: 0, gzip: 0, brotli: 0 },
+    );
+    alternates[name] = {
+      files: altFiles,
+      total: altTotal,
+      wasmFiles: altFiles.filter((f) => f.kind === 'wasm').map((f) => f.file),
+    };
+  }
   return {
     family,
     codec,
@@ -179,6 +199,7 @@ export function measureBundle(family, codec) {
     files,
     wasmFiles: files.filter((f) => f.kind === 'wasm').map((f) => f.file),
     total,
+    alternates,
     skippedDynamic: traced.skippedDynamic,
     skippedUrl: traced.skippedUrl,
     missing: traced.missing,
@@ -193,7 +214,7 @@ export function measureAllBundles() {
   return out;
 }
 
-if (process.argv[1] && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const all = measureAllBundles();
   for (const family of Object.keys(all)) {
     for (const [codec, b] of Object.entries(all[family])) {

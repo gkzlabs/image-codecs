@@ -91,6 +91,35 @@ export function ensureSmokeInput() {
   return { path: outPath, ...meta };
 }
 
+function cropRgbaFile(srcPath, srcWidth, outPath, crop) {
+  const src = readFileSync(srcPath);
+  const { x, y, width, height } = crop;
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const s = ((row + y) * srcWidth + x) * 4;
+    src.copy(rgba, row * width * 4, s, s + width * 4);
+  }
+  writeFileSync(outPath, rgba);
+  return { path: outPath, width, height, sha256: createHash('sha256').update(rgba).digest('hex') };
+}
+
+/** Deterministic 480x270 crop of the UI fixture (includes transparent + semi-transparent pixels). */
+export function ensureUiSmokeInput() {
+  const srcPath = join(here, 'corpus/.cache/ui-1920x1080.rgba');
+  if (!existsSync(srcPath)) throw new Error('Corpus cache missing — run `node corpus/prepare.mjs` first');
+  const outPath = join(cacheDir, 'smoke-ui-480x270.rgba');
+  const metaPath = join(cacheDir, 'smoke-ui-480x270.json');
+  if (existsSync(outPath) && existsSync(metaPath)) {
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    if (meta.sha256 === createHash('sha256').update(readFileSync(outPath)).digest('hex')) {
+      return { ...meta, path: outPath };
+    }
+  }
+  const meta = cropRgbaFile(srcPath, 1920, outPath, { x: 0, y: 0, width: 480, height: 270 });
+  writeFileSync(metaPath, JSON.stringify({ ...meta, source: 'ui-1920x1080.rgba', crop: { x: 0, y: 0, width: 480, height: 270 } }, null, 2) + '\n');
+  return { ...meta, source: 'ui-1920x1080.rgba' };
+}
+
 function parseMaxRss(stderr, workerResult) {
   if (process.platform === 'darwin') {
     const m = /(\d+)\s+maximum resident set size/.exec(stderr);

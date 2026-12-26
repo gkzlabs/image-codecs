@@ -60,11 +60,28 @@ bit-identical output.
 - **Docs**: README limits section (table + estimates + examples), error table
   (`MEMORY_BUDGET_EXCEEDED`, `maxDimension`), roadmap 3.6; SECURITY pre-allocation-limits model.
 
+### Fixed
+
+- Root barrel `src/index.ts` now also exports `DEFAULT_MAX_DIMENSION` (65 535) and
+  `DEFAULT_MAX_MEMORY_BYTES` (256 MiB), matching `DEFAULT_MAX_PIXELS` and the `*_DEFAULTS`
+  objects of every codec/op subpath.
+- Docs: corrected README analytics (`npm pack --dry-run` 2.81 MB / 1,065 kB tarball, wasm
+  18.6–270.9 kB), updated Rust test counts (95), documented that 4K AVIF (~349 MB) and 4K PNG
+  level 2–6 (~647 MB) exceed the 256 MiB default and need an explicit `maxMemoryBytes`, and
+  clarified the JPEG >65 535 error (`INVALID_DIMENSIONS` by default, `UNSUPPORTED_OPTION` when
+  `maxDimension` is raised).
+- Pipeline tests cover guard forwarding (`maxDimension` / `maxMemoryBytes` through resize and
+  encode steps) and exact-budget acceptance (estimate allowed, one byte below rejected).
+- Rust hygiene from a clippy sweep (no output change — all 16 snapshot hashes identical): PNG
+  filter-row head uses `copy_from_slice`, zopfli options use struct update, needless borrows /
+  redundant `vec!` / test expressions removed. Remaining clippy suggestions are the Rust 1.101
+  `chunks_exact`→`as_chunks` style in latency-sensitive SIMD loops, left untouched for MSRV 1.89.
+
 ### Tests
 
 - Rust: guard tests in every crate (avif, jpeg, png ×2, resize, quantize, ops, svg, common) +
   CSR layout/bound and 65,535-wide strip tests in `resize/linear.rs`.
-- Node (`tests/node.spec.ts`, now **100 tests**): `maxDimension`/`maxMemoryBytes` invalid values
+- Node (`tests/node.spec.ts`, now **104 tests**): root-barrel exports of `DEFAULT_MAX_DIMENSION`/`DEFAULT_MAX_MEMORY_BYTES`, exact memory-estimate boundary (accepted at estimate, rejected at estimate−1), pipeline guard forwarding, JPEG >65 535 error mapping; `maxDimension`/`maxMemoryBytes` invalid values
   → `INVALID_OPTION` across 6 codecs; `100_000×1` strips → `INVALID_DIMENSIONS` (+ override
   works); 12M px PNG level 2 → `MEMORY_BUDGET_EXCEEDED` in <50 ms (≈0.2 ms measured) and budget
   override honoured; B2 `1×1 → 65,535×1` (<8 MB WASM growth) and `1×1 → 1,000,000×1` override

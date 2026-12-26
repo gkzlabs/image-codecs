@@ -11,6 +11,8 @@
 
 export {
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
   DEFAULT_MAX_PIXELS,
   type AvifEncodeOptions,
   type CodecEncoder,

@@ -10,9 +10,18 @@ import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  AVIF_DEFAULTS,
   CodecError,
+  DEFAULT_MAX_DIMENSION,
+  DEFAULT_MAX_MEMORY_BYTES,
+  DEFAULT_MAX_PIXELS,
+  JPEG_DEFAULTS,
   OPS_SIGNATURES,
+  PNG_DEFAULTS,
+  QUANTIZE_DEFAULTS,
   QUANTIZE_DITHER_IDS,
+  RESIZE_DEFAULTS,
+  SVG_DEFAULTS,
   SVG_FIT_IDS,
   avifCodec,
   blurRgba,
@@ -513,6 +522,59 @@ describe('Input handling and errors', () => {
       expect((error as CodecError).code).toBe('BUFFER_LENGTH_MISMATCH');
       expect((error as CodecError).message).toContain('rgba length must equal');
     }
+  });
+});
+
+describe('Public limit defaults & guard boundary', () => {
+  it('root barrel exports limit constants and every codec defaults object carries them', () => {
+    expect(DEFAULT_MAX_PIXELS).toBe(50_000_000);
+    expect(DEFAULT_MAX_DIMENSION).toBe(65_535);
+    expect(DEFAULT_MAX_MEMORY_BYTES).toBe(256 * 1024 * 1024);
+    for (const defaults of [
+      AVIF_DEFAULTS,
+      PNG_DEFAULTS,
+      JPEG_DEFAULTS,
+      RESIZE_DEFAULTS,
+      QUANTIZE_DEFAULTS,
+      SVG_DEFAULTS,
+    ]) {
+      expect(defaults.maxPixels).toBe(DEFAULT_MAX_PIXELS);
+      expect(defaults.maxDimension).toBe(DEFAULT_MAX_DIMENSION);
+      expect(defaults.maxMemoryBytes).toBe(DEFAULT_MAX_MEMORY_BYTES);
+    }
+  });
+
+  it('honours the exact memory estimate and rejects one byte below it', async () => {
+    const img = photo(16, 16);
+    const estimate = 16 * 16 * 76 + 16 * 1024 * 1024; // PNG level 2 zopfli formula
+    const ok = await encodePng(img, { level: 2, maxMemoryBytes: estimate });
+    expect(Array.from(ok.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    await expect(encodePng(img, { level: 2, maxMemoryBytes: estimate - 1 })).rejects.toMatchObject({
+      code: 'MEMORY_BUDGET_EXCEEDED',
+    });
+  });
+
+  it('forwards maxDimension / maxMemoryBytes through pipeline steps and encode', async () => {
+    const img = photo(8, 8);
+    await expect(fromRgba(img).encode('png', { maxDimension: 4 })).rejects.toMatchObject({
+      code: 'INVALID_DIMENSIONS',
+    });
+    await expect(
+      fromRgba(img).resize({ width: 4, height: 4, maxDimension: 3 }).toRgba(),
+    ).rejects.toMatchObject({ code: 'INVALID_DIMENSIONS' });
+    await expect(
+      fromRgba(img).encode('png', { level: 2, maxMemoryBytes: 1024 }),
+    ).rejects.toMatchObject({ code: 'MEMORY_BUDGET_EXCEEDED' });
+    const out = await fromRgba(img).encode('png', { level: 0, maxDimension: 8, maxMemoryBytes: 8 * 1024 * 1024 });
+    expect(Array.from(out.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it('JPEG over-65535 reports INVALID_DIMENSIONS by default and UNSUPPORTED_OPTION when maxDimension is raised', async () => {
+    const wide = { rgba: new Uint8Array(65536 * 4), width: 65_536, height: 1 };
+    await expect(encodeJpeg(wide, { quality: 80 })).rejects.toMatchObject({ code: 'INVALID_DIMENSIONS' });
+    await expect(encodeJpeg(wide, { quality: 80, maxDimension: 70_000 })).rejects.toMatchObject({
+      code: 'UNSUPPORTED_OPTION',
+    });
   });
 });
 

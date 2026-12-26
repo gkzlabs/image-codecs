@@ -29,6 +29,39 @@ async function launchChromium() {
   }
 }
 
+async function fetchWithRetry(url, attempts = 4) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (res.ok) return res;
+      if (res.status === 429 || res.status >= 500) {
+        lastError = new Error(`HTTP ${res.status} fetching ${url}`);
+        if (attempt < attempts) {
+          const waitMs = 1000 * 2 ** (attempt - 1);
+          console.warn(`[corpus] HTTP ${res.status} (attempt ${attempt}/${attempts}) — retrying in ${waitMs} ms`);
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+      }
+      throw new Error(`HTTP ${res.status} fetching ${url}`);
+    } catch (err) {
+      lastError = err;
+      if (attempt < attempts) {
+        const waitMs = 1000 * 2 ** (attempt - 1);
+        console.warn(`[corpus] fetch error (attempt ${attempt}/${attempts}): ${err.message} — retrying in ${waitMs} ms`);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+    }
+  }
+  throw lastError ?? new Error(`cannot fetch ${url}`);
+}
+
 async function fetchVerified(entry) {
   const dest = join(cacheDir, entry.file);
   if (!force && existsSync(dest)) {
@@ -40,8 +73,7 @@ async function fetchVerified(entry) {
     console.warn(`[corpus] hash mismatch on cached ${entry.file} — re-downloading`);
   }
   console.log(`[corpus] fetch   ${entry.file}  <- ${entry.fetchUrl}`);
-  const res = await fetch(entry.fetchUrl, { headers: { 'User-Agent': UA }, redirect: 'follow' });
-  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${entry.fetchUrl}`);
+  const res = await fetchWithRetry(entry.fetchUrl);
   const buf = Buffer.from(await res.arrayBuffer());
   const got = sha256(buf);
   if (got !== entry.sha256) {

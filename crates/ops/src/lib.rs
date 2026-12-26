@@ -1430,14 +1430,8 @@ mod tests {
             [v, v, v, 255]
         });
         let out = sharpen_rgba_native(&step, 10, 4, 1.0, 1.5, DEFAULT_MAX_PIXELS).unwrap();
-        assert!(
-            out[(0 * 10 + 4) * 4] < 40,
-            "dark side of the edge gets darker"
-        );
-        assert!(
-            out[(0 * 10 + 5) * 4] > 200,
-            "light side of the edge gets brighter"
-        );
+        assert!(out[4 * 4] < 40, "dark side of the edge gets darker");
+        assert!(out[5 * 4] > 200, "light side of the edge gets brighter");
         // far from the edge the values are untouched
         assert_eq!(px(&out, 10, 0, 0)[0], 40);
         assert_eq!(px(&out, 10, 9, 0)[0], 200);

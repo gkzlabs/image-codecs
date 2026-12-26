@@ -70,8 +70,8 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 | Implementation | browser native | C/C++ via Emscripten | pure Rust + wasm-bindgen |
 | License | browser | Apache-2.0 | MIT |
 | Subpath tree-shaking | — | ✅ per format | ✅ per format |
-| WASM size (brotli) | — | packed binary per codec (see npm) | 18–249 kB per codec (table below) |
-| npm unpacked size (all subpaths) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **2.6 MB** (avif + png + jpeg + resize + quantize + ops + svg + pipeline, 993 kB tarball) |
+| WASM size (brotli) | — | packed binary per codec (see npm) | 18.6–270.9 kB per codec (table below) |
+| npm unpacked size (all subpaths) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **2.81 MB** (`npm pack --dry-run`: 42 files, 2,812,293 B unpacked, 1,065 kB tarball; includes avif + png + jpeg + resize + quantize + ops + svg + pipeline) |
 
 Numbers for the other libraries come from the npm registry (`dist.unpackedSize`, Dec 2026) — they
 change over time; ours are reproduced by `npm run check:size`.
@@ -541,7 +541,7 @@ fully tree-shakeable.
 | `maxPixels` | 50 000 000 | > 0 | Rust guard |
 | `wasm`, `glueUrl` | bundled | — | Override WASM source |
 
-Optimized Huffman tables are always on; width and height must fit in `u16` (≤ 65535).
+Optimized Huffman tables are always on; width and height must fit in `u16` (≤ 65535). The default `maxDimension: 65_535` already rejects larger inputs with `INVALID_DIMENSIONS`; if you raise `maxDimension` above 65 535 the JPEG encoder itself rejects the image with `UNSUPPORTED_OPTION`.
 
 ### `resizeRgba(image, options) → Promise<{ rgba, width, height }>`
 
@@ -643,7 +643,7 @@ Every failure is a `CodecError` (`instanceof Error`) with a stable `code`:
 | `INVALID_DIMENSIONS` | width/height is 0, negative, NaN, fractional, > 2³²−1, not a number, or exceeds `maxDimension` (default 65 535 per side) |
 | `TOO_MANY_PIXELS` | `width * height` exceeds `maxPixels` (default 50 000 000) — source or resize destination |
 | `BUFFER_LENGTH_MISMATCH` | `rgba.length !== width * height * 4` |
-| `UNSUPPORTED_OPTION` | value not supported by the codec (e.g. unknown filter id, JPEG dimension > 65535) |
+| `UNSUPPORTED_OPTION` | value not supported by the codec (e.g. unknown filter id, or JPEG dimension > 65 535 when `maxDimension` was raised above 65 535; with the default `maxDimension` it is rejected earlier as `INVALID_DIMENSIONS`) |
 | `INVALID_OPTION` | bad JS option (non-finite number, unknown filter name, resize without width/height, missing image object) |
 | `MEMORY_BUDGET_EXCEEDED` | estimated peak WASM memory of the operation exceeds `maxMemoryBytes` (default 256 MiB) — rejected before pixels are copied, or on a fallible Rust allocation |
 | `ENCODE_FAILED` | the underlying encoder returned an error |
@@ -772,9 +772,17 @@ in under a millisecond, **before** pixel bytes are copied into WASM memory.
 ```ts
 await encodePng(image, { maxPixels: 4096 * 4096 });            // TOO_MANY_PIXELS
 await encodePng(wideStrip, { maxDimension: 65_535 });          // INVALID_DIMENSIONS (default)
-await encodePng(bigImage, { level: 2, maxMemoryBytes: 1 << 28 }); // MEMORY_BUDGET_EXCEEDED
-await encodePng(image, { level: 2, maxMemoryBytes: 1 << 30 }); // 1 GiB budget (Node/desktop)
+await encodePng(bigImage, { level: 2, maxMemoryBytes: 1 << 28 }); // MEMORY_BUDGET_EXCEEDED if estimate > 256 MiB
+
+// 4K images need an explicit raised budget for AVIF and lossless PNG level 2–6:
+await encodeAvif(photo4k, { maxMemoryBytes: 512 * 1024 * 1024 }); // estimate 8.29M px → 348.6 MB
+await encodePng(photo4k, { level: 2, maxMemoryBytes: 1024 * 1024 * 1024 }); // estimate 647.2 MB
 ```
+
+**Default budget scope:** every 1080p operation fits the 256 MiB default. At 4K
+(8 294 400 px) the `/avif` estimate is 348 553 216 B (~332 MiB) and `/png` level 2–6 is
+647 151 616 B (~617 MiB) — both exceed 256 MiB, so the guards reject them until the caller passes
+a larger `maxMemoryBytes`. PNG level 0–1, JPEG, resize, quantize, ops and SVG stay under 256 MiB at 4K.
 
 Peak-memory estimates (calibrated against `BENCHMARKS.md`; `px` = width×height pixels):
 
@@ -895,9 +903,9 @@ Phase 3 additions:
 ```sh
 npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
-npm run test:rust       # cargo test --workspace  (71 workspace tests + 13 vendored exoquant tests/doctests)
+npm run test:rust       # cargo test --workspace  (82 workspace tests + 1 vendored exoquant test + 12 exoquant doc-tests = 95)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (100 tests, incl. WebGPU probe/fallback mocks, init/module-sharing and B2/B3 guards)
+npm test                # Vitest, Node (104 tests, incl. WebGPU probe/fallback mocks, init/module-sharing, B2/B3 guards and limit-default/boundary tests)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
 npm run test:webgpu     # builds, then WebGPU accelerator spec (3 tests per browser; Chromium gets --enable-unsafe-webgpu)
 npm run check:size      # brotli budgets

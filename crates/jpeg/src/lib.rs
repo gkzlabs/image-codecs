@@ -135,8 +135,8 @@ mod tests {
 
     #[test]
     fn rejects_bad_buffer_length() {
-        let err = encode_jpeg_native(&vec![0u8; 12], 4, 4, 80, false, false, DEFAULT_MAX_PIXELS)
-            .unwrap_err();
+        let err =
+            encode_jpeg_native(&[0u8; 12], 4, 4, 80, false, false, DEFAULT_MAX_PIXELS).unwrap_err();
         assert!(err.starts_with("BUFFER_LENGTH_MISMATCH"), "{err}");
     }
 

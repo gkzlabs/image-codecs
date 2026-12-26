@@ -2,7 +2,6 @@
 // Browser (Playwright Chromium) benchmark runner: @gkzlabs/image-codecs vs
 // @jsquash/* vs native Canvas2D/OffscreenCanvas. Serves repo dist + bench files
 // with COOP/COEP (crossOriginIsolated) for performance.measureUserAgentSpecificMemory.
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -386,7 +385,7 @@ async function inPageRun(spec) {
     let outW = W;
     let outH = H;
     let kind = 'bytes';
-    if (spec.runner === 'gkzlabs-resize' || spec.candidate === 'gkzlabs-resize' || spec.candidate === 'gkzlabs-resize-linear') {
+    if (spec.candidate === 'gkzlabs-resize' || spec.candidate === 'gkzlabs-resize-linear') {
       out = await mods[0].resizeRgba(gimg, spec.options);
       kind = 'rgba';
       outW = out.width;

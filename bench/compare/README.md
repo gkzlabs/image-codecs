@@ -96,5 +96,12 @@ bench/compare/
 Node: `gkzlabs` avif/jpeg/png-l1/png-l2/resize + `jsquash` avif/jpeg/png/png+oxipng/resize
 + capability rows `gkzlabs-png-quantize`, `gkzlabs-resize-linear`.
 Browser: adds `canvas-jpeg`, `canvas-png`, `canvas-resize`.
-See `results/smoke.json` after running; 161 checks enforce API success, quality metric presence,
-lossless exactness, memory instrumentation, bundle closure, and capability-only tagging.
+See `results/smoke.json` after running; **168 checks** enforce API success, quality metric presence,
+lossless exactness (including RGBA/alpha byte-identical PNG output on a 480×270 crop of the UI
+fixture for `@gkzlabs`, `@jsquash/png` and `@jsquash/png + oxipng`), memory instrumentation,
+bundle closure, and capability-only tagging.
+
+Corpus fetch retries HTTP 429/5xx and network errors with exponential backoff (4 attempts, 90 s
+timeout) and still fails closed on any SHA-256 mismatch. `bundle-size.mjs` also records the
+`@jsquash/avif` MT closure (`alternates.mt-browser`, used when a page is crossOriginIsolated)
+separately from the ST closure counted in the main table.

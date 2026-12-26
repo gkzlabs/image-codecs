@@ -285,11 +285,11 @@ mod tests {
     #[test]
     fn rejects_short_and_long_buffers() {
         assert_eq!(
-            validate_rgba(&vec![0u8; 23], 3, 2, DEFAULT_MAX_PIXELS),
+            validate_rgba(&[0u8; 23], 3, 2, DEFAULT_MAX_PIXELS),
             Err(CodecError::BufferLengthMismatch)
         );
         assert_eq!(
-            validate_rgba(&vec![0u8; 25], 3, 2, DEFAULT_MAX_PIXELS),
+            validate_rgba(&[0u8; 25], 3, 2, DEFAULT_MAX_PIXELS),
             Err(CodecError::BufferLengthMismatch)
         );
     }
