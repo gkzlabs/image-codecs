@@ -62,6 +62,13 @@ impl Histogram {
             .collect()
     }
 
+    /// Adds `count` occurrences of `color` in one tree lookup. Used by
+    /// `image-codecs-quantize`'s pre-binned histogram (one entry per colour
+    /// bucket instead of one per distinct pixel colour).
+    pub fn insert_count(&mut self, color: Color, count: usize) {
+        *self.data.entry(color).or_insert(0) += count;
+    }
+
     /// Returns an iterator over the histogram data.
     pub fn iter<'a>(&'a self) -> Box<Iterator<Item = (&Color, &usize)> + 'a> {
         Box::new(self.data.iter())

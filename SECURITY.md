@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.3.x   | :white_check_mark: (current) |
-| 0.2.x   | :white_check_mark: critical fixes only |
+| 0.4.x   | :white_check_mark: (current) |
+| 0.3.x / 0.2.x | :white_check_mark: critical fixes only |
 | 0.1.x   | :white_check_mark: critical fixes only |
 
 Pre-1.0: only the latest minor receives security fixes.
@@ -42,7 +42,10 @@ sure the original message arrived.
 
 - **Memory safety** — all codecs are Rust compiled to `wasm32-unknown-unknown`; the WASM sandbox
   bounds every load/store, so a malformed input cannot read outside the module's linear memory.
-  The workspace crates contain no `unsafe` blocks.
+  The workspace crates use `unsafe` only for wasm32 SIMD128 vector accesses (`v128_load` /
+  `v128_store` of 16-byte pixel/scanline chunks in `/png` row filters and `/ops` blur/sharpen),
+  each inside a bounds-checked loop (`i + 16 <= len` / `x + radius < width`) with a SAFETY comment;
+  native builds use the scalar fallbacks and compile no `unsafe` at all.
 - **No dynamic code generation** — no Emscripten, no `new Function`, no `eval`. The browser test
   suite runs under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'` with no
   `'unsafe-eval'`, which would fail if any glue needed it. That CSP test runs in Chromium, Firefox
@@ -62,8 +65,9 @@ sure the original message arrived.
   (`maxPixels` guard) and re-validates in Rust. Options are clamped or rejected: `crop` rectangle
   must lie inside the image, `rotate` accepts only 90/180/270, `opacity` 0..=1, `blur` sigma
   0..=64 (kernel radius ≤ 192 px), `sharpen` sigma 0.1..=10 / amount 0..=10, `trim` tolerance
-  0..=255. `blur`/`sharpen` allocate premultiplied f32 buffers (16 bytes/pixel each + one temp),
-  `composite` copies the base — the same `maxPixels` tuning applies on memory-bound runtimes.
+  0..=255. `blur`/`sharpen` keep one premultiplied f32 plane (16 bytes/pixel) plus two row
+  buffers and write straight to the RGBA8 output; `composite` copies the base — the same
+  `maxPixels` tuning applies on memory-bound runtimes.
 - **SVG parsing (untrusted markup)** — `usvg`/`roxmltree` parse the markup with no filesystem,
   network or font access: `resources_dir` is unset, no font database is compiled in (text is
   ignored), embedded raster image decoders are disabled, and no external resource is fetched. The
@@ -82,12 +86,14 @@ sure the original message arrived.
   must equal `width * height`, and every index must be `< palette.len()` — a palette index is never
   used as an unchecked offset into `PLTE` / `tRNS`.
 - **Quantizer memory** — `quantize_rgba` runs behind the same `check_dimensions` guard, and its
-  `colors` argument is clamped to 2..=256 (a 256-entry palette, never user-sized). It does build a
-  histogram keyed by distinct RGBA value plus a 4-byte-per-pixel float working array, so peak heap
-  grows with image area and colour variety; lower `maxPixels` for untrusted uploads on memory-bound
-  runtimes.
-- **Deterministic output** — `exoquant` is vendored with a `BTreeMap` histogram so identical input
-  always yields identical bytes (no random palette variation, no environment-dependent ordering).
+  `colors` argument is clamped to 2..=256 (a 256-entry palette, never user-sized). Heap use is
+  bounded and independent of the number of distinct colours: a fixed histogram grid (~0.9 MB
+  opaque / ~2.3 MB with alpha), a nearest-colour table (32 kB or 64 kB), a `u64`-summed per-bin
+  accumulator, and two Floyd–Steinberg error rows (12 bytes/pixel of width).
+- **Deterministic output** — `exoquant` is vendored with a `BTreeMap` histogram and the quantizer
+  remaps through an integer fixed-point lookup table (no float hashing, no hash iteration order), so
+  identical input always yields identical bytes (no random palette variation, no
+  environment-dependent ordering).
 - **Linear-light resize memory** allocates roughly 16 bytes per source pixel for its f32 scratch
   buffers in addition to the input/output image (`src` f32 + horizontal temp + output). Keep
   `maxPixels` tuned for that path on memory-constrained runtimes.

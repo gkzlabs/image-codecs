@@ -112,7 +112,7 @@ export interface AvifEncodeOptions extends CommonOptions {
 }
 
 export interface PngEncodeOptions extends CommonOptions {
-  /** 0..=6 — 0..1 fast `miniz_oxide`, 2..=6 `zopfli` (default 1). */
+  /** 0..=6 — 0..1 fast `sirocco` deflate, 2..=6 `zopfli` (default 1). */
   level?: number;
 }
 

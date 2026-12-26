@@ -2,7 +2,7 @@
  * `@gkzlabs/image-codecs/png` — pure Rust PNG encoder.
  *
  * Lossless path: color-type reduction (RGBA → RGB / Gray+Alpha / Gray),
- * adaptive row filtering, `miniz_oxide` (level 0..1) or `zopfli` (level 2..6)
+ * adaptive row filtering, `sirocco` (level 0..1) or `zopfli` (level 2..6)
  * deflate, and only IHDR/sRGB/IDAT/IEND are written (oxipng `StripChunks::Safe`
  * equivalent).
  *
@@ -39,8 +39,8 @@ export const PNG_MIME_TYPE = 'image/png';
 
 /** Defaults applied when an option is omitted. */
 export const PNG_DEFAULTS = {
-  // Level 1 = miniz_oxide level 10: fast (hundreds of ms for 1080p) and within
-  // ~6% of zopfli. Levels 2..6 opt into zopfli (seconds to ~12 s for 1080p).
+  // Level 1 = sirocco level 6: fast (well under 250 ms for 1080p) and within
+  // ~6-7% of zopfli. Levels 2..6 opt into zopfli (seconds to ~12 s for 1080p).
   level: 1,
   maxPixels: DEFAULT_MAX_PIXELS,
 } as const satisfies { level: number; maxPixels: number };

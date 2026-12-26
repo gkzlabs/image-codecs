@@ -18,7 +18,7 @@ crate-type = ["cdylib", "rlib"]
 # quantizes in a 4-channel colour space, so alpha is part of the palette and
 # the per-entry tRNS alpha of indexed PNGs.
 [dependencies]
-image-codecs-common = { path = "../common", version = "0.3.0" }
+image-codecs-common = { path = "../common", version = "0.4.0" }
 wasm-bindgen = "0.2.131"
 exoquant = { path = "vendor/exoquant", version = "0.2.1" }
 

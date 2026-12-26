@@ -44,9 +44,9 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 - **CSP-friendly** — needs only `'wasm-unsafe-eval'`, never `'unsafe-eval'`.
 - **0 runtime dependencies** — the WASM is bundled in the package (the one vendored crate, exoquant, is compiled into `/quantize`).
 - **Runs everywhere** — Browser, Web Worker, Node ≥ 18, Deno, Bun, Cloudflare Workers.
-- **Lossy PNG in one call** — `encodePng(img, { colors })` quantizes (exoquant K-Means, 4-channel so alpha is kept) and writes an indexed PNG (color type 3, 1/2/4/8-bit, `PLTE` + `tRNS`); **deterministic** — same pixels, same bytes.
+- **Lossy PNG in one call** — `encodePng(img, { colors })` quantizes (5-bit binned histogram → exoquant K-Means, 4-channel so alpha is kept → integer lookup-table remap with Floyd–Steinberg / ordered / none) and writes an indexed PNG (color type 3, 1/2/4/8-bit, `PLTE` + `tRNS`); **deterministic** — same pixels, same bytes.
 - **Pipeline** — `fromRgba(img).resize().quantize().encode()` (or `fromSvg(svg)…`) keeps one decoded buffer between steps (no intermediate encode/decode); the module itself contains **no WASM** and imports codecs only when a step runs.
-- **Pixel ops in Rust** — `crop`, `trim` (auto-trim transparent/uniform border), `rotate` 90/180/270, `flip`, `composite` (source-over, gravity + opacity), `blur` (separable Gaussian on premultiplied alpha), `sharpen` (unsharp mask), `grayscale` (Rec. 709), and `convertIccToSrgb` (moxcms) — all deterministic, all behind `maxPixels`.
+- **Pixel ops in Rust** — `crop`, `trim` (auto-trim transparent/uniform border), `rotate` 90/180/270, `flip`, `composite` (source-over, gravity + opacity), `blur` (separable Gaussian on premultiplied alpha), `sharpen` (unsharp mask), `grayscale` (Rec. 709), and `convertIccToSrgb` (moxcms) — all deterministic, all behind `maxPixels`. `blur`/`sharpen` run the separable pass as wasm32 SIMD128 `f32x4` tap loops over one f32 plane.
 - **SVG rasterizer** — `rasterizeSvg()` (resvg 0.51 + usvg + tiny-skia, pure Rust): `fitTo: 'contain' | 'stretch' | 'cover' | 'original'`, optional `background`, `maxPixels` guard; paths, shapes, gradients, patterns, clips, masks and filters (text and embedded raster images are not compiled in).
 - **`maxPixels` guard in Rust** (default 50 000 000) — checked before pixel data is copied into WASM memory.
 - **Provenance-published** — CI builds the WASM, runs every gate, and `npm publish --provenance` runs on GitHub Actions.
@@ -57,8 +57,8 @@ const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG
 | --- | --- | --- | --- |
 | AVIF encode | ✗ (no AVIF encoder in canvas) | ✅ (prebuilt Emscripten/libavif) | ✅ pure Rust `ravif` |
 | JPEG control | quality only | ✅ mozjpeg (progressive, chroma) | ✅ progressive, 4:4:4 / 4:2:0, optimized Huffman |
-| PNG control | default browser encoder | ✅ oxipng (C + Emscripten) | ✅ pure Rust (adaptive filters, miniz/zopfli, lossless reductions) |
-| Lossy PNG (8-bit palette) | ✗ | ✗ (`@jsquash/png` is lossless only) | ✅ exoquant K-Means + indexed PNG (1/2/4/8-bit, `PLTE`/`tRNS`, alpha-aware) |
+| PNG control | default browser encoder | ✅ oxipng (C + Emscripten) | ✅ pure Rust (SIMD adaptive filters, sirocco/zopfli deflate, lossless reductions) |
+| Lossy PNG (8-bit palette) | ✗ | ✗ (`@jsquash/png` is lossless only) | ✅ exoquant K-Means + LUT remap + indexed PNG (1/2/4/8-bit, `PLTE`/`tRNS`, alpha-aware) |
 | Resize | browser-dependent `drawImage` | ✅ prebuilt WASM | ✅ Lanczos3 / Mitchell / Bilinear + linear light, SIMD128 |
 | Chained transforms (resize → quantize → encode) | manual canvas passes | manual jsquash calls | ✅ `fromRgba().pipe().encode()` on one RGBA buffer |
 | Ops (crop / trim / rotate / composite / blur / sharpen / grayscale / ICC) | canvas `drawImage` + CSS filters (different per browser) | ✗ | ✅ pure Rust, deterministic, `maxPixels`-guarded |
@@ -78,13 +78,13 @@ change over time; ours are reproduced by `npm run check:size`.
 
 | Subpath     | WASM (raw) | WASM (brotli) | Budget | Status |
 | ----------- | ---------: | ------------: | -----: | ------ |
-| `/avif`     |   957.1 kB |      266.8 kB | 650 kB | ok     |
-| `/png`      |   154.7 kB |       67.2 kB | 140 kB | ok     |
-| `/jpeg`     |    46.8 kB |       18.2 kB |  95 kB | ok     |
-| `/resize`   |    68.8 kB |       25.1 kB | 110 kB | ok     |
-| `/quantize` |    78.3 kB |       26.9 kB |  65 kB | ok     |
-| `/ops`      |   266.3 kB |      104.6 kB | 170 kB | ok     |
-| `/svg`      |   753.8 kB |      248.3 kB | 460 kB | ok     |
+| `/avif`     |   957.1 kB |      267.3 kB | 650 kB | ok     |
+| `/png`      |   179.8 kB |       74.3 kB | 140 kB | ok     |
+| `/jpeg`     |    46.6 kB |       18.2 kB |  95 kB | ok     |
+| `/resize`   |    68.5 kB |       25.0 kB | 110 kB | ok     |
+| `/quantize` |    72.3 kB |       24.8 kB |  65 kB | ok     |
+| `/ops`      |   268.3 kB |      105.2 kB | 170 kB | ok     |
+| `/svg`      |   753.6 kB |      248.3 kB | 460 kB | ok     |
 
 Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after
 `wasm-opt -Oz` (Rust stable, `opt-level="z"` + LTO + `panic="abort"`); a CI step fails on overrun.
@@ -147,14 +147,14 @@ const png = await encodePng({ palette: q.palette, indices: q.indices, width: q.w
 const back = dequantizeRgba(q); // pure TS palette lookup → { rgba, width, height }
 ```
 
-Measured on the bench image (256×192 photo-like noise, `level: 1`): lossless RGBA **109.8 kB** →
-indexed 256 colours, no dither **42.7 kB** (0.39×) → indexed 16 colours **22.4 kB** (0.20×).
+Measured on the bench image (256×192 photo-like noise, `level: 1`): lossless RGBA **122.1 kB** →
+indexed 256 colours, no dither **42.5 kB** (0.35×) → indexed 16 colours **22.2 kB** (0.18×).
 
 | Option (`encodePng` / `encodePngIndexed`) | Default | Notes |
 | --- | ---: | --- |
 | `colors` | — | Set it to switch to lossy palette mode: 2..=256 (`0` = 256). Omit for lossless RGBA PNG. |
 | `dither` | `'floyd-steinberg'` | `'none'` \| `'ordered'` \| `'floyd-steinberg'` \| `false`/`true` \| `0`/`1`/`2`. Dithering looks better on gradients; `'none'` compresses better. |
-| `level` | 1 | Deflate level 0..=6 for the indexed PNG too (0..1 miniz, 2..=6 zopfli). |
+| `level` | 1 | Deflate level 0..=6 for the indexed PNG too (0..1 sirocco, 2..=6 zopfli). |
 | `quantizeWasm`, `quantizeGlueUrl` | bundled | Override the `/quantize` WASM used by `colors` mode (the `wasm`/`glueUrl` options apply to the PNG module). |
 
 Limits: palette 1..=256 entries, `indices.length` must equal `width * height`, every index must be
@@ -190,15 +190,15 @@ const srgb = await convertIccToSrgb(imageData, iccProfileBytes);  // moxcms, RGB
 | `rotateRgba(image, { degrees })` | 90 / 180 / 270° clockwise; 90 and 270 swap width/height | other degrees → `INVALID_OPTION` |
 | `flipRgba(image, { axis = 'horizontal' })` | Mirror horizontally or vertically | bad axis → `INVALID_OPTION` |
 | `compositeRgba(base, overlay, { gravity, x, y, opacity = 1 })` | Source-over in straight RGBA: `out = sa·src + (1−sa)·dst`, rounded per channel; `gravity` anchors the overlay (9 positions), `x`/`y` are offsets from the anchor (or the absolute top-left without gravity); overlay pixels outside are clipped | `opacity` 0..=1 clamped; both images guarded |
-| `blurRgba(image, { sigma })` | Separable Gaussian on premultiplied alpha (transparent pixels never bleed colour), edge-clamped | `sigma` 0..=64 clamped, `0` = copy |
+| `blurRgba(image, { sigma })` | Separable Gaussian on premultiplied alpha (transparent pixels never bleed colour), edge-clamped; wasm32 SIMD128 `f32x4` tap loops, one f32 plane (16 B/px) + two row buffers | `sigma` 0..=64 clamped, `0` = copy |
 | `sharpenRgba(image, { sigma = 1, amount = 1 })` | Unsharp mask `orig + amount·(orig − blur)` on premultiplied channels, alpha unchanged | `sigma` 0.1..=10, `amount` 0..=10 |
 | `grayscaleRgba(image)` | `0.2126 R + 0.7152 G + 0.0722 B`, alpha preserved | `maxPixels` |
 | `convertIccToSrgb(image, icc)` | 8-bit RGBA ICC profile → sRGB via moxcms; alpha passes through untouched | profile 1 byte .. 4 MiB (`INVALID_OPTION`), unparsable → `DECODE_FAILED`, untransformable → `UNSUPPORTED_OPTION` |
 
 Every function returns `{ rgba, width, height }` (except `trimRgba`, which adds `x`/`y`), validates
-its options in JS and again in Rust, and reports failures as `CodecError`. Memory: `blur` keeps a
-premultiplied f32 buffer (16 bytes/pixel) plus one temp of the same size; `composite` copies the
-base (4 bytes/pixel). `opsCodec('blur', { sigma: 4 })` returns a `WorkerCodecDescriptor` for any
+its options in JS and again in Rust, and reports failures as `CodecError`. Memory: `blur`/`sharpen`
+keep one premultiplied f32 plane (16 bytes/pixel) plus two row buffers and write straight to the
+RGBA8 output; `composite` copies the base (4 bytes/pixel). `opsCodec('blur', { sigma: 4 })` returns a `WorkerCodecDescriptor` for any
 operation (`crop`, `trim`, `rotate`, `flip`, `composite`, `blur`, `sharpen`, `grayscale`, `icc`).
 
 ### SVG → RGBA — `/svg`
@@ -375,7 +375,7 @@ Each call also accepts `wasm` and `glueUrl` to override where the WASM comes fro
 
 | Option | Default | Range | Notes |
 | --- | ---: | --- | --- |
-| `level` | 1 | 0..6 | 0..1 = `miniz_oxide` (fast); 2..6 = `zopfli` 3/5/8/12/15 iterations |
+| `level` | 1 | 0..6 | 0..1 = `sirocco` pure-Rust zlib deflate (0: level 1 fastest, 1: level 6 default); 2..6 = `zopfli` 3/5/8/12/15 iterations |
 | `colors` | — | 2..256 | **Lossy palette mode**: quantize RGBA to at most `colors` entries and write an indexed PNG (color type 3). Omit for lossless RGBA PNG. |
 | `dither` | `'floyd-steinberg'` | `'none'` \| `'ordered'` \| `'floyd-steinberg'` \| bool \| 0/1/2 | Dithering for palette mode |
 | `maxPixels` | 50 000 000 | > 0 | Rust guard |
@@ -385,7 +385,8 @@ Each call also accepts `wasm` and `glueUrl` to override where the WASM comes fro
 `image` may be RGBA (`{ rgba, width, height }` / `ImageData`) or **indexed**
 (`{ indices, palette, width, height }` — the shape `quantizeRgba()` returns). Lossless mode does
 color-type reduction (RGBA → RGB / Gray+Alpha / Gray when possible), adaptive row filters
-(None/Sub/Up/Avg/Paeth), and only writes `IHDR`/`sRGB`/`IDAT`/`IEND`. Palette mode loads the
+(None/Sub/Up/Avg/Paeth — Sub/Up/Avg and the min-abs scoring run 16 bytes at a time on wasm32
+SIMD128, Paeth stays scalar), and only writes `IHDR`/`sRGB`/`IDAT`/`IEND`. Palette mode loads the
 `/quantize` module on demand, quantizes, then writes the indexed PNG (`IHDR`, `sRGB`, `PLTE`,
 `tRNS` if alpha, `IDAT`, `IEND`) — no intermediate file and no extra copy of the pixel buffer.
 
@@ -408,6 +409,15 @@ Returns `{ palette: Uint8Array /* RGBA entries, 4 * colors */, indices: Uint8Arr
 Alpha is quantized too (4-channel K-Means): fully transparent pixels keep `a = 0`, semi-transparent
 colours keep per-entry alpha. Images with ≤ `colors` distinct RGBA values skip K-Means and stay
 pixel-exact. Deterministic: the same pixels always produce the same palette/indices.
+
+Pipeline inside the module: pixels are counted into a fixed colour grid (RGB 5:5:5 = 32 768 bins
+for opaque images, RGBA 4:4:4:4 = 65 536 bins otherwise) carrying exact channel sums, so each bin
+is one weighted mean colour; exoquant's variance splitter + K-Means builds the palette from those
+weighted points; indices come from a nearest-colour lookup table built once per call (32³ RGB or
+16⁴ RGBA cells, integer fixed-point distance `1.0·R² + 1.44·G² + 0.64·B² + 2.0·A²`), never a
+per-pixel search. Dither modes operate on the table index: `none` = direct lookup, `ordered` =
+2×2 Bayer offset scaled by the palette gap, `floyd-steinberg` = 7/3/5/1 error diffusion on f32
+RGB (alpha is not diffused; fully transparent pixels map to the most transparent entry).
 
 Helpers: `dequantizeRgba(q) → { rgba, width, height }` (pure TS palette lookup, used by the
 pipeline when encoding a quantized image as JPEG/AVIF) and `unpackQuantized(packed, width, height)`
@@ -560,38 +570,39 @@ texture and a flat card. Full table + machine details:
 
 | Image | Operation | Median | Output |
 | --- | --- | ---: | ---: |
-| 1280×720 | `encodeAvif` q50 speed 6 | 3819 ms | 76.7 kB |
-| 1280×720 | `encodeAvif` q50 speed 10 | 1580 ms | 86.9 kB |
-| 1280×720 | `encodePng` level 1 (miniz) | 218 ms | 1693.9 kB |
-| 1280×720 | `encodePng` level 2 (zopfli) | 5521 ms | 1590.9 kB |
-| 1280×720 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 2513 ms | 901.0 kB palette+indices |
-| 1280×720 | `encodePngIndexed` q256 level 1 | 78 ms | 627.1 kB |
-| 1280×720 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 2591 ms | 627.1 kB |
-| 1280×720 | `blurRgba` sigma 4 | 194 ms | 3.52 MB rgba |
-| 1280×720 | `sharpenRgba` sigma 1 amount 1 | 87 ms | 3.52 MB rgba |
-| 1280×720 | `rasterizeSvg` (gradient + circle, original size) | 37 ms | 3.52 MB rgba |
-| 1280×720 | `encodeJpeg` q75 4:4:4 progressive | 20.7 ms | 199.8 kB |
-| 1280×720 | `encodeJpeg` q75 4:2:0 progressive | 14.9 ms | 185.1 kB |
-| 1280×720 | `resizeRgba` Lanczos3 → 640×360 | 9.4 ms | — |
-| 1280×720 | `resizeRgba` Lanczos3 linear light | 86.0 ms | — |
-| 1920×1080 | `encodeAvif` q50 speed 6 | 8989 ms | 174.2 kB |
-| 1920×1080 | `encodeJpeg` q75 4:4:4 progressive | 47.5 ms | 445.4 kB |
-| 1920×1080 | `encodePng` level 1 | 499 ms | 3742.2 kB |
-| 1920×1080 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 4824 ms | 2026.0 kB palette+indices |
-| 1920×1080 | `encodePngIndexed` q256 level 1 | 184 ms | 1400.0 kB |
-| 1920×1080 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 4999 ms | 1400.0 kB |
-| 1920×1080 | `blurRgba` sigma 4 | 428 ms | 7.91 MB rgba |
-| 1920×1080 | `sharpenRgba` sigma 1 amount 1 | 192 ms | 7.91 MB rgba |
-| 1920×1080 | `rasterizeSvg` (gradient + circle, original size) | 82 ms | 7.91 MB rgba |
-| 1920×1080 | `resizeRgba` Lanczos3 → 960×540 | 21.1 ms | — |
+| 1280×720 | `encodeAvif` q50 speed 6 | 4039 ms | 76.7 kB |
+| 1280×720 | `encodeAvif` q50 speed 10 | 1753 ms | 86.9 kB |
+| 1280×720 | `encodePng` level 1 (sirocco) | 98 ms | 1718.4 kB |
+| 1280×720 | `encodePng` level 2 (zopfli) | 5700 ms | 1590.9 kB |
+| 1280×720 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 108 ms | 901.0 kB palette+indices |
+| 1280×720 | `encodePngIndexed` q256 level 1 | 23 ms | 585.4 kB |
+| 1280×720 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 133 ms | 585.4 kB |
+| 1280×720 | `blurRgba` sigma 4 | 36 ms | 3.52 MB rgba |
+| 1280×720 | `sharpenRgba` sigma 1 amount 1 | 36 ms | 3.52 MB rgba |
+| 1280×720 | `rasterizeSvg` (gradient + circle, original size) | 39 ms | 3.52 MB rgba |
+| 1280×720 | `encodeJpeg` q75 4:4:4 progressive | 22.1 ms | 199.8 kB |
+| 1280×720 | `encodeJpeg` q75 4:2:0 progressive | 15.8 ms | 185.1 kB |
+| 1280×720 | `resizeRgba` Lanczos3 → 640×360 | 12.0 ms | — |
+| 1280×720 | `resizeRgba` Lanczos3 linear light | 94.0 ms | — |
+| 1920×1080 | `encodeAvif` q50 speed 6 | 9170 ms | 174.2 kB |
+| 1920×1080 | `encodeJpeg` q75 4:4:4 progressive | 48.8 ms | 445.4 kB |
+| 1920×1080 | `encodePng` level 1 | 221 ms | 3787.2 kB |
+| 1920×1080 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 156 ms | 2026.0 kB palette+indices |
+| 1920×1080 | `encodePngIndexed` q256 level 1 | 49 ms | 1337.6 kB |
+| 1920×1080 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 210 ms | 1337.6 kB |
+| 1920×1080 | `blurRgba` sigma 4 | 80 ms | 7.91 MB rgba |
+| 1920×1080 | `sharpenRgba` sigma 1 amount 1 | 82 ms | 7.91 MB rgba |
+| 1920×1080 | `rasterizeSvg` (gradient + circle, original size) | 86 ms | 7.91 MB rgba |
+| 1920×1080 | `resizeRgba` Lanczos3 → 960×540 | 22.6 ms | — |
 
 Practical notes: AVIF is the slow codec (speed 10 ≈ 2.3× faster than speed 6 for ~13% larger
 output); PNG default (`level: 1`) is ~25× faster than zopfli `level: 2` for ~5% larger output;
-lossy PNG at 1080p is **1.4 MB vs 3.7 MB** lossless (0.37×) but `quantize` owns ~96% of that time
-(4.8 s of 5.0 s — run it in a Worker; `encodePngIndexed` itself is 184 ms);
-`blur` σ4 is ~194 ms at 720p (radius 12, premultiplied f32, separable) and `sharpen` σ1 ~87 ms;
-`rasterizeSvg` at 1080p is 82 ms including parsing on every call — cache the pixels if you rasterize
-the same SVG repeatedly; linear-light resize is ~9× slower than the SIMD sRGB path.
+lossy PNG at 1080p is **1.34 MB vs 3.79 MB** lossless (0.35×); `encodePngIndexed` is 49 ms and
+`quantize` (binned histogram + LUT remap, still the dominant step of the lossy path) is 156 ms —
+run it in a Worker for interactive pages; `blur` σ4 is 80 ms at 1080p (radius 12, premultiplied
+f32 plane, SIMD f32x4 taps) and `sharpen` σ1 82 ms; `rasterizeSvg` at 1080p is 86 ms including
+parsing on every call — cache the pixels if you rasterize the same SVG repeatedly; linear-light
+resize is ~10× slower than the SIMD sRGB path.
 
 ## CSP and bundlers
 
@@ -646,11 +657,11 @@ buffer or an oversized image never reaches an allocator.
 await encodePng(image, { maxPixels: 4096 * 4096 }); // CodecError: TOO_MANY_PIXELS
 ```
 
-The linear-light resize path keeps ~16 bytes of f32 scratch per source pixel in addition to the
-input/output image — pick `maxPixels` accordingly on memory-constrained runtimes. The quantizer
-builds a histogram keyed by distinct RGBA value plus an f32 working pixel array (4 bytes/pixel),
-so its peak heap is larger than the other codecs on noisy photos — keep `maxPixels` in mind on
-low-memory devices.
+The linear-light resize path and the `ops` blur/sharpen plane keep ~16 bytes of f32 scratch per
+source pixel in addition to the input/output image — pick `maxPixels` accordingly on
+memory-constrained runtimes. The quantizer's fixed histogram grid costs ~0.9 MB (opaque) or
+~2.3 MB (alpha) regardless of image size, its nearest-colour table 32 kB (32³) or 64 kB (16⁴) and
+the Floyd–Steinberg error buffers two rows of 12 bytes per pixel — no per-pixel colour map.
 
 ## Dependencies and licenses
 
@@ -660,7 +671,7 @@ Runtime npm dependencies: **none**. Dev-only: TypeScript, Vitest, Playwright cor
 | --- | --- | --- |
 | `ravif` → `rav1e` | `/avif` | BSD-3-Clause, BSD-2-Clause |
 | `zopfli` | `/png` | Apache-2.0 |
-| `miniz_oxide` | `/png` | MIT / Zlib |
+| `sirocco` | `/png` | MIT OR Apache-2.0 |
 | `crc32fast` | `/png` | MIT / Apache-2.0 |
 | `jpeg-encoder` | `/jpeg` | (MIT OR Apache-2.0) AND IJG |
 | `fast_image_resize` | `/resize` | MIT OR Apache-2.0 |
@@ -669,10 +680,11 @@ Runtime npm dependencies: **none**. Dev-only: TypeScript, Vitest, Playwright cor
 | `resvg` / `usvg` / `tiny-skia` | `/svg` | Apache-2.0 OR MIT / Apache-2.0 OR MIT / BSD-3-Clause |
 | `wasm-bindgen` | all | MIT OR Apache-2.0 |
 
-`exoquant` 0.2.0 is copied into `crates/quantize/vendor/exoquant` with one change: the colour
-histogram is a `BTreeMap` (and `Color` derives `Ord`) instead of a `HashMap`, so quantization is
-deterministic. Upstream's optional `random-sample` feature and dev-dependencies are dropped; the
-MIT licence text ships next to the code. No other logic differs.
+`exoquant` 0.2.0 is copied into `crates/quantize/vendor/exoquant` with two small additions: the
+colour histogram is a `BTreeMap` (and `Color` derives `Ord`) instead of a `HashMap`, so quantization
+is deterministic, and `Histogram::insert_count(color, count)` lets the binned histogram add a
+whole bucket in one map lookup. Upstream's optional `random-sample` feature and dev-dependencies
+are dropped; the MIT licence text ships next to the code. No other logic differs.
 
 Supply-chain gates: `cargo deny check` (`deny.toml`: RustSec advisories, license allowlist — MIT,
 Apache-2.0, BSD-2/3-Clause, ISC, Zlib, plus the IJG notice and Unicode-3.0; GPL/AGPL excluded,
@@ -689,7 +701,7 @@ Two libraries from the initial Phase 1 plan cannot be used as-is in a pure-Rust 
    `wasm32-unknown-unknown` without a wasm C toolchain (`fatal error: 'string.h' file not found`).
    `crates/png` implements the pure-Rust equivalent in-tree: safe chunk stripping (only
    IHDR/sRGB/IDAT/IEND in Phase 1), lossless color-type reduction, adaptive filters,
-   `miniz_oxide`/`zopfli`. v0.2 adds the indexed writer: color type 3 with `PLTE`/`tRNS`, 1/2/4/8-bit
+   `sirocco`/`zopfli` (`miniz_oxide` in v0.1–0.3). v0.2 adds the indexed writer: color type 3 with `PLTE`/`tRNS`, 1/2/4/8-bit
    packing, palette trimming. Lossless palette reduction of arbitrary RGBA input is achieved by
    `quantizeRgba()`'s exact-palette fast path (≤ `colors` distinct values → no K-Means, no error).
 2. **`fast_image_resize` has no linear-light mode** — enabling its `F32x4` pixel type to resample
@@ -715,7 +727,7 @@ Phase 3 additions:
 ```sh
 npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
-npm run test:rust       # cargo test --workspace  (69 workspace tests + 13 vendored exoquant tests/doctests)
+npm run test:rust       # cargo test --workspace  (70 workspace tests + 13 vendored exoquant tests/doctests)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
 npm test                # Vitest, Node (86 tests)
 npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
@@ -737,6 +749,7 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | 1 | v0.1.0 | Core encoders (AVIF/PNG/JPEG) + HQ resize — **done** |
 | 2 | v0.2.0 | Lossy PNG 8-bit palette (`/quantize`, `exoquant`), indexed PNG (`encodePngIndexed` + `encodePng({ colors })`), `pipeline` subpath (`fromRgba().pipe().encode()`), worker descriptors `quantizeCodec()` / `pngCodec({ indexed: true })` — **done** |
 | 3 | v0.3.0 | Pixel ops (`/ops`: crop, trim, rotate, flip, composite, blur, sharpen, grayscale, ICC → sRGB via `moxcms`), SVG rasterizer (`/svg`, resvg 0.51), pipeline `fromSvg()` + ops steps, worker descriptors `opsCodec()` / `svgCodec()` — **done** |
+| 3.1 | v0.4.0 | Performance + resource pass: binned-histogram / LUT quantizer, SIMD128 blur/sharpen on one f32 plane, SIMD128 PNG filters + `sirocco` deflate — **done** |
 | 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
 
 ## License

@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Pure Rust PNG encoder (adaptive filters + miniz/zopfli) for @gkzlabs/image-codecs"
+description = "Pure Rust PNG encoder (adaptive filters + sirocco/zopfli) for @gkzlabs/image-codecs"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -17,10 +17,13 @@ crate-type = ["cdylib", "rlib"]
 # done in pure Rust: safe chunk stripping (we only ever emit IHDR/sRGB/IDAT/IEND),
 # lossless color-type reduction, adaptive row filters and zopfli deflate.
 [dependencies]
-image-codecs-common = { path = "../common", version = "0.3.0" }
+image-codecs-common = { path = "../common", version = "0.4.0" }
 wasm-bindgen = "0.2.131"
 crc32fast = { version = "1.4", default-features = false }
-miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# sirocco 0.4 (MIT OR Apache-2.0, pure Rust, rust-version 1.89): fast zlib
+# deflate. Replaces `miniz_oxide` on the default path (level 1): ~3x faster at
+# ~1% larger output. `zopfli` stays for the opt-in max-compression levels 2..=6.
+sirocco = { version = "0.4.2", default-features = false, features = ["alloc"] }
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 
 [dev-dependencies]

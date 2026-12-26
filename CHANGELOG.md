@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+Performance and resource pass on the three hot paths (`/quantize`, `/ops`, `/png`). Public API
+unchanged; outputs stay deterministic, `.wasm` sizes stay inside the existing budgets, and
+`cargo deny check` passes.
+
+### Changed
+
+- **`/quantize`** — 30.9× faster at 1080p (4 823.5 ms → 156.2 ms, node bench), artifact 24.8 kB brotli (was 26.9):
+  - Histogram: pixels counted into a fixed colour grid — RGB 5:5:5 (32 768 bins) for opaque images, RGBA 4:4:4:4 (65 536 bins) when any pixel is not opaque — with exact `u64` channel sums; each used bin contributes one weighted mean colour instead of one entry per distinct pixel colour (`BTreeMap` now sees a few thousand to tens of thousands of weighted points instead of hundreds of thousands). `Histogram::insert_count(color, count)` added to the vendored exoquant for that.
+  - Palette: exoquant variance split + 8 K-Means `optimize_palette` iterations over the weighted bin means; alpha normalised after K-Means (opaque images → 255, ≥254 → 255, ≤1 → 0) before compaction.
+  - Remap: a nearest-colour lookup table built once per call (32³ RGB, or 16⁴ RGBA) with integer fixed-point distance `1.0·R² + 1.44·G² + 0.64·B² + 2.0·A²` (i32 compares → identical table on every target). All dither modes read the table, no per-pixel nearest search: `none` = direct lookup; `ordered` = 2×2 Bayer offset scaled by the palette gap of the first nearest entry; `floyd-steinberg` = 7/3/5/1 error diffusion in f32 RGB with two row buffers. Alpha is not diffused; fully transparent pixels map to the most transparent palette entry and emit no error. (The old iterator-based exoquant remapper, with per-pixel `pow()` colour-space conversions, is no longer used.)
+  - Exact-palette fast path now uses a fixed 512-slot open-addressing table (no `HashMap` hashing per pixel); images with ≤ `colors` distinct RGBA values still round-trip losslessly.
+  - Determinism: byte-identical across runs (new `lookup_table_paths_are_deterministic` test covers the 32³ and 16⁴ paths and all three dither modes). Quantized palettes/indices differ from 0.3.0 (the histogram is binned); the exact-palette path is unchanged.
+- **`/ops` `blur` / `sharpen`** — blur σ4 5.3× faster (427.7 ms → 80.0 ms), sharpen σ1 2.35× faster (191.8 ms → 81.5 ms) at 1080p; artifact 105.2 kB brotli (was 104.6; SIMD code + recompiled):
+  - Separable Gaussian rewritten: horizontal pass is a per-row premultiplied f32 buffer + f32x4 tap loop (interior pixels, scalar clamped edges); vertical pass accumulates one row at a time into an L1-resident buffer (`add_scaled` = one `f32x4` multiply-add per RGBA pixel, tap by tap).
+  - Memory: one full-size f32 plane (16 B/pixel) + two row buffers instead of three full f32 images (premultiplied copy, temp, output = 48 B/pixel). Output is written straight to RGBA8; `sharpen` folds `orig + amount·(orig − blur)` into the row finish so it needs no extra plane either. Opaque pixels skip the premultiply/un-premultiply division.
+  - wasm32 SIMD128 (`core::arch::wasm32`, `f32x4`) with a scalar fallback that keeps the same per-tap operation order, so native test results are bit-identical. Sigma stays clamped to 0..=64 (radius ≤ 192).
+- **`/png`** — level 1 2.25× faster at 1080p (498.5 ms → 221.3 ms) at +1.2% output size; artifact 74.3 kB brotli (was 67.2; budget 140 kB):
+  - Deflate: `sirocco` 0.4.2 (pure Rust, MIT OR Apache-2.0, `alloc` only feature) replaces `miniz_oxide` for levels 0..=1 — level 0 = sirocco level 1, level 1 = sirocco level 6 (zlib default). Levels 2..=6 still use `zopfli` (3/5/8/12/15 iterations): ~29× slower than level 1 for ~6% smaller output. Default output grew 1.2–1.45% on the bench images (within the 2–3% budget); level 1 is ~2.25× faster.
+  - Adaptive filters: Sub / Up / Average bodies process 16 bytes per `v128` (`i8x16_sub`, and `floor((a+b)/2) = (a & b) + ((a ^ b) >> 1)` in unsigned u8 lanes); the min-abs heuristic score is a SIMD reduction (`i8x16_abs` → u16 → u32 sums). Paeth stays scalar. Filter `None` scores the source row directly (no copy), and the best row is selected by swapping buffers instead of copying; row buffers are allocated once per image.
+
+### Added
+
+- Dependency `sirocco` 0.4.2 for `/png` default deflate; `miniz_oxide` removed.
+- Tests: `lookup_table_paths_are_deterministic` (quantize) — 70 workspace Rust tests (+ vendored exoquant tests/doctests), Node 86, Playwright 11 per browser engine.
+
+### Notes
+
+- Benchmarks before/after (node bench, 1080p, macOS arm64, medians): quantize 256 Floyd–Steinberg 4 823.5 ms → 156.2 ms (30.9×; 2 026.0 kB palette+indices unchanged); blur σ4 427.7 ms → 80.0 ms (5.3×); sharpen σ1 191.8 ms → 81.5 ms (2.35×); PNG level 1 498.5 ms → 221.3 ms (2.25×) at 3 742.2 → 3 787.2 kB (+1.2%); PNG lossy `colors=256` (quantize + indexed encode) 4 998.6 ms → 210.3 ms (23.8×) and 1 400.0 → 1 337.6 kB (−4.5%). 720p: quantize 2 512.8 → 107.9 ms, blur 194.1 → 36.0 ms, sharpen 87.1 → 36.4 ms, PNG level 1 217.8 → 97.7 ms at 1 693.9 → 1 718.4 kB (+1.45%).
+- Deliberately not changed: `blur` stays an exact Gaussian (no 3-pass box approximation) — the σ4 target was met with SIMD alone, so the kernel shape is unchanged; the sigma clamp (≤ 64) bounds the worst case. `grayscale`/`composite` remain scalar (they were never a measurable share of any pipeline). Alpha-channel error diffusion is not performed in Floyd–Steinberg (matches the ordered/opaque behaviour; palette alpha entries still cover smooth ramps).
+
 ## [0.3.0] - 2026-12-26
 
 Phase 3 — pixel ops, colour management (ICC → sRGB), SVG rasterizer and full pipeline
@@ -133,7 +165,8 @@ Phase 1 — core encoders + high-quality resize.
 - `fast_image_resize`'s `F32x4` pixel type was avoided (it triples the artifact to ~266 kB brotli); linear light is implemented in `crates/resize/src/linear.rs`.
 - `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables post-MVP features explicitly and fails if validation does not pass.
 
-[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/gkzlabs/image-codecs/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.4.0
 [0.3.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.3.0
 [0.2.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.2.0
 [0.1.0]: https://github.com/gkzlabs/image-codecs/releases/tag/v0.1.0

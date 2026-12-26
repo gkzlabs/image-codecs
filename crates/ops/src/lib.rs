@@ -17,6 +17,9 @@ use image_codecs_common::{validate_dimensions, validate_rgba, CodecError};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use wasm_bindgen::prelude::*;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32::*;
+
 /// Guard called from JS *before* pixel data crosses into WASM memory.
 #[wasm_bindgen]
 pub fn check_dimensions(width: u32, height: u32, max_pixels: u32) -> Result<(), JsValue> {
@@ -291,35 +294,45 @@ pub fn composite_rgba_native(
 // Filters
 // ---------------------------------------------------------------------------
 
-/// Straight RGBA8 → premultiplied f32 (`r*a, g*a, b*a, a` with `a` in 0..255).
-fn to_premul(rgba: &[u8]) -> Vec<f32> {
-    let mut out = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
-        let a = px[3] as f32 / 255.0;
-        out.push(px[0] as f32 * a);
-        out.push(px[1] as f32 * a);
-        out.push(px[2] as f32 * a);
-        out.push(px[3] as f32);
+/// One straight RGBA8 pixel → premultiplied f32 `[r·a, g·a, b·a, a·255]`.
+/// Opaque pixels (the common case) skip the division.
+#[inline]
+fn premul_px(px: &[u8]) -> [f32; 4] {
+    if px[3] == 255 {
+        return [px[0] as f32, px[1] as f32, px[2] as f32, 255.0];
     }
-    out
+    let a = px[3] as f32 / 255.0;
+    [
+        px[0] as f32 * a,
+        px[1] as f32 * a,
+        px[2] as f32 * a,
+        px[3] as f32,
+    ]
 }
 
-/// Premultiplied f32 → straight RGBA8 (un-premultiply, round to nearest).
-fn from_premul(buf: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(buf.len());
-    for px in buf.chunks_exact(4) {
-        let a = px[3].clamp(0.0, 255.0);
-        if a <= 0.0 {
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            continue;
-        }
-        let scale = 255.0 / a;
-        out.push(to_u8(px[0].clamp(0.0, a) * scale));
-        out.push(to_u8(px[1].clamp(0.0, a) * scale));
-        out.push(to_u8(px[2].clamp(0.0, a) * scale));
-        out.push(to_u8(a));
+/// Premultiplied f32 `[r, g, b, a]` → straight RGBA8 (un-premultiply, round).
+/// Opaque pixels skip the multiply by `255 / a`.
+#[inline]
+fn unpremul_px(p: &[f32]) -> [u8; 4] {
+    let a = p[3].clamp(0.0, 255.0);
+    if a <= 0.0 {
+        return [0, 0, 0, 0];
     }
-    out
+    if a >= 255.0 {
+        return [
+            to_u8(p[0].clamp(0.0, 255.0)),
+            to_u8(p[1].clamp(0.0, 255.0)),
+            to_u8(p[2].clamp(0.0, 255.0)),
+            255,
+        ];
+    }
+    let scale = 255.0 / a;
+    [
+        to_u8(p[0].clamp(0.0, a) * scale),
+        to_u8(p[1].clamp(0.0, a) * scale),
+        to_u8(p[2].clamp(0.0, a) * scale),
+        to_u8(a),
+    ]
 }
 
 fn gaussian_kernel(sigma: f32) -> Vec<f32> {
@@ -338,43 +351,179 @@ fn gaussian_kernel(sigma: f32) -> Vec<f32> {
     kernel
 }
 
-/// Separable Gaussian blur on premultiplied f32 buffer (edges clamped).
-fn blur_premul(buf: &[f32], width: usize, height: usize, sigma: f32) -> Vec<f32> {
+/// `acc[i..i+4] += row[i..i+4] * w` for every lane — one f32x4 (RGBA pixel) per
+/// step on wasm32 SIMD128, scalar fallback elsewhere. The per-lane operation
+/// order is the same in both paths (multiply, then add, tap by tap), so the
+/// results are bit-identical across builds.
+#[inline]
+fn add_scaled(acc: &mut [f32], row: &[f32], w: f32) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let n = acc.len();
+        let wv = f32x4_splat(w);
+        let mut i = 0;
+        while i + 4 <= n {
+            // SAFETY: i + 4 <= n == row.len(); v128_load/store on f32 pointers
+            // are unaligned 16-byte accesses (4 f32 = one RGBA pixel).
+            unsafe {
+                let r = v128_load(row.as_ptr().add(i) as *const v128);
+                let a = v128_load(acc.as_ptr().add(i) as *const v128);
+                v128_store(
+                    acc.as_mut_ptr().add(i) as *mut v128,
+                    f32x4_add(a, f32x4_mul(r, wv)),
+                );
+            }
+            i += 4;
+        }
+        for j in i..n {
+            acc[j] += row[j] * w;
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for (a, r) in acc.iter_mut().zip(row.iter()) {
+        *a += *r * w;
+    }
+}
+
+/// Horizontal separable pass for one row: `premul` (premultiplied f32 row) →
+/// `out` blurred row, edges clamped. Interior pixels run as f32x4 tap loops
+/// on wasm32 SIMD128.
+fn blur_row_h(premul: &[f32], out: &mut [f32], width: usize, kernel: &[f32], radius: usize) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        for x in radius..width.saturating_sub(radius) {
+            let mut acc = f32x4_splat(0.0);
+            for (k, &w) in kernel.iter().enumerate() {
+                let s = (x + k - radius) * 4;
+                // SAFETY: s + 4 <= premul.len() (x + radius < width), unaligned 16-byte load.
+                unsafe {
+                    let p = v128_load(premul.as_ptr().add(s) as *const v128);
+                    acc = f32x4_add(acc, f32x4_mul(p, f32x4_splat(w)));
+                }
+            }
+            // SAFETY: x < width → x*4 + 4 <= out.len(), unaligned 16-byte store.
+            unsafe { v128_store(out.as_mut_ptr().add(x * 4) as *mut v128, acc) };
+        }
+        let head = radius.min(width);
+        let tail_start = width.saturating_sub(radius).max(head);
+        for x in (0..head).chain(tail_start..width) {
+            edge_taps(premul, out, width, x, kernel, radius);
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for x in 0..width {
+        edge_taps(premul, out, width, x, kernel, radius);
+    }
+}
+
+#[inline]
+fn edge_taps(
+    premul: &[f32],
+    out: &mut [f32],
+    width: usize,
+    x: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    let mut acc = [0.0f32; 4];
+    let last = width as i32 - 1;
+    for (k, &w) in kernel.iter().enumerate() {
+        let sx = (x as i32 + k as i32 - radius as i32).clamp(0, last) as usize;
+        let s = sx * 4;
+        acc[0] += premul[s] * w;
+        acc[1] += premul[s + 1] * w;
+        acc[2] += premul[s + 2] * w;
+        acc[3] += premul[s + 3] * w;
+    }
+    out[x * 4..x * 4 + 4].copy_from_slice(&acc);
+}
+
+/// Separable Gaussian blur engine, also used by `sharpen` (`Some(amount)`).
+///
+/// Memory: one full-size f32 plane (horizontal pass result) plus two row
+/// buffers; the vertical pass accumulates into a row buffer (L1-resident) and
+/// writes straight RGBA8 into `out`. `sharpen` combines `orig + amount *
+/// (orig - blur)` per pixel while finishing each row, so the unsharp mask
+/// needs no extra plane either.
+fn blur_into(
+    rgba: &[u8],
+    out: &mut [u8],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    sharpen: Option<f32>,
+) {
     let kernel = gaussian_kernel(sigma);
     let radius = kernel.len() / 2;
-    let mut tmp = vec![0.0f32; buf.len()];
+    let row_len = width * 4;
+
+    // Single full-size f32 plane: rows after the horizontal pass.
+    let mut plane = vec![0.0f32; row_len * height];
+    let mut row = vec![0.0f32; row_len];
+    let mut acc = vec![0.0f32; row_len];
 
     for y in 0..height {
-        for x in 0..width {
-            let mut acc = [0.0f32; 4];
-            for (k, w) in kernel.iter().enumerate() {
-                let sx = (x as i32 + k as i32 - radius as i32).clamp(0, width as i32 - 1) as usize;
-                let s = (y * width + sx) * 4;
-                for c in 0..4 {
-                    acc[c] += buf[s + c] * w;
-                }
-            }
-            let d = (y * width + x) * 4;
-            tmp[d..d + 4].copy_from_slice(&acc);
+        let px = &rgba[y * row_len..(y + 1) * row_len];
+        for (p, o) in px.chunks_exact(4).zip(row.chunks_exact_mut(4)) {
+            let v = premul_px(p);
+            o[0] = v[0];
+            o[1] = v[1];
+            o[2] = v[2];
+            o[3] = v[3];
         }
+        blur_row_h(
+            &row,
+            &mut plane[y * row_len..(y + 1) * row_len],
+            width,
+            &kernel,
+            radius,
+        );
     }
 
-    let mut out = vec![0.0f32; buf.len()];
+    let last = height as i32 - 1;
     for y in 0..height {
-        for x in 0..width {
-            let mut acc = [0.0f32; 4];
-            for (k, w) in kernel.iter().enumerate() {
-                let sy = (y as i32 + k as i32 - radius as i32).clamp(0, height as i32 - 1) as usize;
-                let s = (sy * width + x) * 4;
-                for c in 0..4 {
-                    acc[c] += tmp[s + c] * w;
+        // Vertical pass: acc_row = sum_k kernel[k] * plane[row_k].
+        let mut first = true;
+        for (k, &w) in kernel.iter().enumerate() {
+            let sy = (y as i32 + k as i32 - radius as i32).clamp(0, last) as usize;
+            let src = &plane[sy * row_len..(sy + 1) * row_len];
+            if first {
+                for (a, s) in acc.iter_mut().zip(src.iter()) {
+                    *a = *s * w;
+                }
+                first = false;
+            } else {
+                add_scaled(&mut acc, src, w);
+            }
+        }
+        // Finish the row straight to RGBA8 (un-premultiply, optional unsharp).
+        let orig = &rgba[y * row_len..(y + 1) * row_len];
+        let dst = &mut out[y * row_len..(y + 1) * row_len];
+        match sharpen {
+            None => {
+                for (p, d) in acc.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    d.copy_from_slice(&unpremul_px(p));
                 }
             }
-            let d = (y * width + x) * 4;
-            out[d..d + 4].copy_from_slice(&acc);
+            Some(amount) => {
+                for ((p, o), d) in acc
+                    .chunks_exact(4)
+                    .zip(orig.chunks_exact(4))
+                    .zip(dst.chunks_exact_mut(4))
+                {
+                    // unsharp mask on premultiplied channels, alpha unchanged
+                    let base = premul_px(o);
+                    let a = base[3].clamp(0.0, 255.0);
+                    let mut m = [0.0f32; 4];
+                    for c in 0..3 {
+                        m[c] = (base[c] + amount * (base[c] - p[c])).clamp(0.0, a);
+                    }
+                    m[3] = a;
+                    d.copy_from_slice(&unpremul_px(&m));
+                }
+            }
         }
     }
-    out
 }
 
 /// Separable Gaussian blur, `sigma` clamped to `0..=MAX_SIGMA` (0 = copy).
@@ -397,13 +546,9 @@ pub fn blur_rgba_native(
     if sigma <= 0.0 {
         return Ok(rgba.to_vec());
     }
-    let premul = to_premul(rgba);
-    Ok(from_premul(&blur_premul(
-        &premul,
-        width as usize,
-        height as usize,
-        sigma,
-    )))
+    let mut out = vec![0u8; rgba.len()];
+    blur_into(rgba, &mut out, width as usize, height as usize, sigma, None);
+    Ok(out)
 }
 
 /// Unsharp mask: `orig + amount * (orig - gaussian(orig, sigma))` on
@@ -432,21 +577,16 @@ pub fn sharpen_rgba_native(
     if amount <= 0.0 {
         return Ok(rgba.to_vec());
     }
-    let premul = to_premul(rgba);
-    let blurred = blur_premul(&premul, width as usize, height as usize, sigma);
-    let mut out = premul.clone();
-    for (o, (orig, blur)) in out
-        .chunks_exact_mut(4)
-        .zip(premul.chunks_exact(4).zip(blurred.chunks_exact(4)))
-    {
-        let a = orig[3];
-        for c in 0..3 {
-            let v = orig[c] + amount * (orig[c] - blur[c]);
-            o[c] = v.clamp(0.0, a);
-        }
-        o[3] = a;
-    }
-    Ok(from_premul(&out))
+    let mut out = vec![0u8; rgba.len()];
+    blur_into(
+        rgba,
+        &mut out,
+        width as usize,
+        height as usize,
+        sigma,
+        Some(amount),
+    );
+    Ok(out)
 }
 
 /// Rec. 709 luma (`0.2126 R + 0.7152 G + 0.0722 B`), alpha preserved.

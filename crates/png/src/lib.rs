@@ -5,7 +5,7 @@
 //! 2. lossless color-type reduction (RGBA → RGB / Gray+Alpha / Gray when the
 //!    alpha channel is fully opaque or every pixel is neutral gray)
 //! 3. adaptive per-row filtering (None / Sub / Up / Avg / Paeth, min-abs heuristic)
-//! 4. DEFLATE: `miniz_oxide` for level 0..=1, `zopfli` for level 2..=6
+//! 4. DEFLATE: `sirocco` for level 0..=1, `zopfli` for level 2..=6
 //! 5. assemble PNG: signature + IHDR + sRGB + IDAT + IEND (no ancillary junk is
 //!    ever written, which is the `StripChunks::Safe` behaviour of oxipng)
 //!
@@ -19,6 +19,9 @@
 use image_codecs_common::{validate_rgba, CodecError};
 use std::num::NonZeroU64;
 use wasm_bindgen::prelude::*;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32::*;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -122,24 +125,134 @@ fn paeth(a: i32, b: i32, c: i32) -> i32 {
     }
 }
 
+/// Row filter: `out[i] = cur[i] - pred` with wrapping arithmetic, 16 bytes at
+/// a time on wasm32 SIMD128 for None/Sub/Up/Average and scalar for Paeth
+/// (Paeth's per-byte neighbour selection does not vectorise cleanly).
 fn filter_row(kind: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) {
-    for i in 0..cur.len() {
-        let x = cur[i] as i32;
-        let a = if i >= bpp { cur[i - bpp] as i32 } else { 0 };
-        let b = prev[i] as i32;
-        let c = if i >= bpp { prev[i - bpp] as i32 } else { 0 };
-        let pred = match kind {
-            FILTER_SUB => a,
-            FILTER_UP => b,
-            FILTER_AVG => (a + b) / 2,
-            FILTER_PAETH => paeth(a, b, c),
-            _ => 0,
-        };
-        out[i] = (x - pred) as u8;
+    let len = cur.len();
+    match kind {
+        FILTER_NONE => out[..len].copy_from_slice(cur),
+        FILTER_SUB => {
+            // first pixel row: no left neighbour
+            let head = bpp.min(len);
+            for i in 0..head {
+                out[i] = cur[i];
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                // SAFETY: i + 16 <= len, and i >= bpp so cur[i - bpp..i - bpp + 16] is in bounds.
+                let mut i = head;
+                while i + 16 <= len {
+                    unsafe {
+                        let x = v128_load(cur.as_ptr().add(i) as *const v128);
+                        let a = v128_load(cur.as_ptr().add(i - bpp) as *const v128);
+                        v128_store(out.as_mut_ptr().add(i) as *mut v128, i8x16_sub(x, a));
+                    }
+                    i += 16;
+                }
+                for j in i..len {
+                    out[j] = cur[j].wrapping_sub(cur[j - bpp]);
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            for i in head..len {
+                out[i] = cur[i].wrapping_sub(cur[i - bpp]);
+            }
+        }
+        FILTER_UP => {
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                // SAFETY: i + 16 <= len for both rows (same length).
+                let mut i = 0;
+                while i + 16 <= len {
+                    unsafe {
+                        let x = v128_load(cur.as_ptr().add(i) as *const v128);
+                        let b = v128_load(prev.as_ptr().add(i) as *const v128);
+                        v128_store(out.as_mut_ptr().add(i) as *mut v128, i8x16_sub(x, b));
+                    }
+                    i += 16;
+                }
+                for j in i..len {
+                    out[j] = cur[j].wrapping_sub(prev[j]);
+                }
+                return;
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            for i in 0..len {
+                out[i] = cur[i].wrapping_sub(prev[i]);
+            }
+        }
+        FILTER_AVG => {
+            let head = bpp.min(len);
+            for i in 0..head {
+                out[i] = cur[i].wrapping_sub(prev[i] >> 1);
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                // floor((a + b) / 2) = (a & b) + ((a ^ b) >> 1) in unsigned u8
+                // lanes, so the carry never overflows.
+                // SAFETY: i + 16 <= len, i >= bpp → cur[i-bpp..] and prev[i..] in bounds.
+                let mut i = head;
+                while i + 16 <= len {
+                    unsafe {
+                        let x = v128_load(cur.as_ptr().add(i) as *const v128);
+                        let a = v128_load(cur.as_ptr().add(i - bpp) as *const v128);
+                        let b = v128_load(prev.as_ptr().add(i) as *const v128);
+                        let avg = u8x16_add(v128_and(a, b), u8x16_shr(v128_xor(a, b), 1));
+                        v128_store(out.as_mut_ptr().add(i) as *mut v128, i8x16_sub(x, avg));
+                    }
+                    i += 16;
+                }
+                for j in i..len {
+                    out[j] =
+                        cur[j].wrapping_sub(((cur[j - bpp] as u16 + prev[j] as u16) >> 1) as u8);
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            for i in head..len {
+                out[i] = cur[i].wrapping_sub(((cur[i - bpp] as u16 + prev[i] as u16) >> 1) as u8);
+            }
+        }
+        FILTER_PAETH => {
+            for i in 0..len {
+                let x = cur[i] as i32;
+                let a = if i >= bpp { cur[i - bpp] as i32 } else { 0 };
+                let b = prev[i] as i32;
+                let c = if i >= bpp { prev[i - bpp] as i32 } else { 0 };
+                out[i] = (x - paeth(a, b, c)) as u8;
+            }
+        }
+        _ => out[..len].copy_from_slice(cur),
     }
 }
 
+/// Adaptive-filter heuristic: sum of absolute values of the signed residuals.
 fn score(row: &[u8]) -> u64 {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let len = row.len();
+        let mut lo = u32x4_splat(0);
+        let mut hi = u32x4_splat(0);
+        let mut i = 0;
+        while i + 16 <= len {
+            // SAFETY: i + 16 <= len.
+            let v = unsafe { v128_load(row.as_ptr().add(i) as *const v128) };
+            let a = i8x16_abs(v);
+            lo = u32x4_add(lo, u32x4_extend_low_u16x8(u16x8_extend_low_u8x16(a)));
+            hi = u32x4_add(hi, u32x4_extend_high_u16x8(u16x8_extend_high_u8x16(a)));
+            i += 16;
+        }
+        let sum = u32x4_add(lo, hi);
+        let mut total = (u32x4_extract_lane::<0>(sum)
+            + u32x4_extract_lane::<1>(sum)
+            + u32x4_extract_lane::<2>(sum)
+            + u32x4_extract_lane::<3>(sum)) as u64;
+        for &b in &row[i..] {
+            total += (b as i8).unsigned_abs() as u64;
+        }
+        return total;
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     row.iter().map(|&b| (b as i8).unsigned_abs() as u64).sum()
 }
 
@@ -153,28 +266,42 @@ fn build_scanlines(pixels: &[u8], width: usize, height: usize, bpp: usize) -> Ve
 
     for y in 0..height {
         let cur = &pixels[y * row_len..(y + 1) * row_len];
+        // None needs no copy: score the source row directly.
         let mut best_kind = FILTER_NONE;
-        let mut best_score = u64::MAX;
-        for kind in [FILTER_NONE, FILTER_SUB, FILTER_UP, FILTER_AVG, FILTER_PAETH] {
+        let mut best_score = score(cur);
+        for kind in [FILTER_SUB, FILTER_UP, FILTER_AVG, FILTER_PAETH] {
             filter_row(kind, cur, &prev, bpp, &mut scratch);
             let s = score(&scratch);
             if s < best_score {
                 best_score = s;
                 best_kind = kind;
-                best.copy_from_slice(&scratch);
+                core::mem::swap(&mut best, &mut scratch);
             }
         }
         out.push(best_kind);
-        out.extend_from_slice(&best);
+        if best_kind == FILTER_NONE {
+            out.extend_from_slice(cur);
+        } else {
+            out.extend_from_slice(&best);
+        }
         prev.copy_from_slice(cur);
     }
     out
 }
 
 fn deflate(raw: &[u8], level: u8) -> Result<Vec<u8>, String> {
-    match level {
-        0 => Ok(miniz_oxide::deflate::compress_to_vec_zlib(raw, 6)),
-        1 => Ok(miniz_oxide::deflate::compress_to_vec_zlib(raw, 10)),
+    match level.min(6) {
+        // sirocco (pure Rust zlib): level 1 = fastest, level 6 = zlib default.
+        0 => Ok(sirocco::compress(
+            sirocco::Format::Zlib,
+            sirocco::deflate::Level::new(1),
+            raw,
+        )),
+        1 => Ok(sirocco::compress(
+            sirocco::Format::Zlib,
+            sirocco::deflate::Level::new(6),
+            raw,
+        )),
         // zopfli iterations ramp: 3, 5, 8, 12, 15
         2 => zopfli_compress(raw, 3),
         3 => zopfli_compress(raw, 5),

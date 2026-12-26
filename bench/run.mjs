@@ -118,7 +118,7 @@ for (const [label, image] of Object.entries(images)) {
       runs: 3,
     },
     {
-      op: 'png level 1 (miniz)',
+      op: 'png level 1 (sirocco)',
       fn: () => lib.encodePng(image, { level: 1 }),
       warmup: 1,
       runs: 3,
@@ -237,11 +237,11 @@ lines.push('');
 lines.push('## Notes');
 lines.push('');
 lines.push('- `avif` speed 1 is much slower and smaller than speed 6/8; use speed 8–10 for interactive previews.');
-lines.push('- `png` default is level 1 (miniz_oxide level 10): fast, within a few percent of zopfli. Levels 2..6 use zopfli (3/5/8/12/15 iterations) — level 2 is ~25x slower than level 1 at 1080p for ~6% smaller output.');
-lines.push('- `quantize` (exoquant K-Means + Floyd–Steinberg, deterministic) is the expensive step of the lossy PNG path — seconds at 1080p; `dither: "none"` is ~15% faster and compresses better.');
+lines.push('- `png` default is level 1 (`sirocco` level 6): fast, within a few percent of zopfli. Level 0 uses sirocco level 1, levels 2..6 use zopfli (3/5/8/12/15 iterations) — level 2 is ~30x slower than level 1 at 1080p for ~6-7% smaller output.');
+lines.push('- `quantize` (binned histogram → exoquant K-Means palette → integer lookup-table remap, Floyd–Steinberg dither) is deterministic; `dither: "none"` skips error diffusion and compresses better.');
 lines.push('- `png indexed` encodes already-quantized pixels (1/2/4/8-bit indexed PNG) in milliseconds; `png lossy colors=256` = `quantize` + `png indexed` in one call.');
 lines.push('- `jpeg` progressive + optimized Huffman tables costs a little more CPU than baseline for a smaller file.');
-lines.push('- `ops blur` / `ops sharpen` are pure-Rust separable Gaussian passes on premultiplied alpha; sharpen = blur + unsharp combination, so it costs ~2× blur.');
+lines.push('- `ops blur` / `ops sharpen` are separable Gaussian passes on premultiplied alpha (wasm32 SIMD128 f32x4 taps, one f32 plane); sharpen = blur + unsharp combination. Cost grows linearly with the kernel radius (25 taps at sigma 4, 385 at the sigma 64 clamp).');
 lines.push('- `svg rasterize` (resvg/usvg 0.51 + tiny-skia, no text feature) includes parsing the SVG string on every call — cache the RGBA result if the same SVG is rasterized repeatedly.');
 lines.push('- `resize` linear light runs a f32 convolution in Rust (not the SIMD u8 path), so it is slower than the default sRGB resize.');
 lines.push('- First call per codec in a process also pays WASM instantiation and is not included in these numbers.');
