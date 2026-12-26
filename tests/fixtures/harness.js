@@ -320,4 +320,132 @@ window.harness = {
       indexedWidth: indexed.width,
     };
   },
+
+  // --- Phase 3: ops + SVG rasterizer in the browser ------------------------
+
+  async svgPipeline() {
+    const pipeline = await import('/dist/pipeline.js');
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" viewBox="0 0 96 48">' +
+      '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+      '<stop offset="0" stop-color="#ff0055"/><stop offset="1" stop-color="#00ccff"/>' +
+      '</linearGradient></defs>' +
+      '<rect width="96" height="48" fill="url(#g)"/>' +
+      '<circle cx="24" cy="24" r="14" fill="#ffee00"/></svg>';
+
+    const overlay = new ImageData(8, 8);
+    for (let i = 0; i < overlay.data.length; i += 4) {
+      overlay.data[i] = 0;
+      overlay.data[i + 1] = 128;
+      overlay.data[i + 2] = 255;
+      overlay.data[i + 3] = 255;
+    }
+
+    const chain = pipeline
+      .fromSvg(svg, { width: 96, height: 48, fitTo: 'contain', background: [10, 20, 30, 255] })
+      .resize({ width: 64, height: 32 })
+      .composite(overlay, { gravity: 'bottom-right', opacity: 1 })
+      .sharpen({ sigma: 1, amount: 1 });
+
+    const png = await chain.encode('png');
+    const avif = await chain.encode('avif', { quality: 50, speed: 10 });
+    const jpeg = await chain.encode('jpeg', { quality: 80 });
+
+    const dims = {
+      png: await decodeSize(png, 'image/png'),
+      avif: await decodeSize(avif, 'image/avif'),
+      jpeg: await decodeSize(jpeg, 'image/jpeg'),
+    };
+
+    // Read back the PNG through the browser decoder: bottom-right 8x8 is the
+    // blue overlay, top-left still shows the SVG gradient.
+    const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(64, 32);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    const back = ctx.getImageData(0, 0, 64, 32).data;
+    bitmap.close();
+    const at = (x, y) => Array.from(back.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4));
+
+    const direct = await pipeline
+      .fromSvg(svg, { width: 40 })
+      .toRgba();
+
+    return {
+      magic: {
+        png: Array.from(png.subarray(0, 4)),
+        avif: Array.from(avif.subarray(4, 12)),
+        jpeg: Array.from(jpeg.subarray(0, 3)),
+      },
+      pngColorType: png[25],
+      dims,
+      sizes: { png: png.length, avif: avif.length, jpeg: jpeg.length },
+      overlayPixel: at(60, 28),
+      svgPixel: at(4, 4),
+      steps: chain.steps.length,
+      directDims: { width: direct.width, height: direct.height }, // 40x20 (aspect kept)
+    };
+  },
+
+  async opsAndSvg() {
+    const L = await lib();
+    const ops = await import('/dist/ops.js');
+    const svg = await import('/dist/svg.js');
+
+    const icon = makeNoisyPhoto(32, 32);
+    const gray = await ops.grayscaleRgba(icon);
+    const blurred = await ops.blurRgba(icon, { sigma: 2 });
+    const trimmed = await ops.trimRgba(
+      new ImageData(
+        (() => {
+          const img = new ImageData(16, 16);
+          for (let y = 4; y < 12; y++) {
+            for (let x = 4; x < 12; x++) {
+              const o = (y * 16 + x) * 4;
+              img.data[o] = 200;
+              img.data[o + 1] = 30;
+              img.data[o + 2] = 90;
+              img.data[o + 3] = 255;
+            }
+          }
+          return img.data;
+        })(),
+        16,
+        16,
+      ),
+    );
+
+    const iccBytes = new Uint8Array(
+      await (await fetch('/tests/fixtures/srgb.icc')).arrayBuffer(),
+    );
+    const iccOut = await ops.convertIccToSrgb(icon, iccBytes);
+
+    const svgText =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#00ff00"/></svg>';
+    const raster = await svg.rasterizeSvg(svgText, { width: 10 });
+    let svgError = null;
+    try {
+      await svg.rasterizeSvg('<svg');
+    } catch (error) {
+      svgError = error.code;
+    }
+
+    let grayDiff = 0;
+    for (let i = 0; i < icon.data.length; i += 4) {
+      grayDiff += Math.abs(gray.rgba[i] - gray.rgba[i + 1]) + Math.abs(gray.rgba[i + 1] - gray.rgba[i + 2]);
+    }
+
+    return {
+      grayChannelsEqual: grayDiff === 0,
+      graySize: gray.rgba.length,
+      blurredDiffers: !blurred.rgba.every((v, i) => v === icon.data[i]),
+      trimmed: { x: trimmed.x, y: trimmed.y, width: trimmed.width, height: trimmed.height },
+      iccLength: iccBytes.length,
+      iccMatches: iccOut.rgba.every((v, i) => Math.abs(v - icon.data[i]) <= 1),
+      rasterDims: { width: raster.width, height: raster.height },
+      rasterPixel: Array.from(raster.rgba.subarray(0, 4)),
+      svgError,
+      wrappersOk: typeof L.cropRgba === 'function' && typeof L.rasterizeSvg === 'function',
+    };
+  },
 };

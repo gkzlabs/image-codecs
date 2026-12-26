@@ -11,25 +11,41 @@ import { inflateSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   CodecError,
+  OPS_SIGNATURES,
   QUANTIZE_DITHER_IDS,
+  SVG_FIT_IDS,
   avifCodec,
+  blurRgba,
+  compositeRgba,
+  convertIccToSrgb,
   createAvifEncoder,
   createCodecs,
   createJpegEncoder,
   createPngEncoder,
   createResizeEncoder,
+  cropRgba,
   dequantizeRgba,
   encodeAvif,
   encodeJpeg,
   encodePng,
   encodePngIndexed,
+  flipRgba,
   fromRgba,
+  fromSvg,
+  grayscaleRgba,
   jpegCodec,
   lanczos3Codec,
+  opsCodec,
   pngCodec,
   quantizeCodec,
   quantizeRgba,
+  rasterizeSvg,
   resizeRgba,
+  resolveGravity,
+  rotateRgba,
+  sharpenRgba,
+  svgCodec,
+  trimRgba,
   unpackQuantized,
 } from '../src/index.js';
 import type { IndexedPngImage, QuantizedImage, RgbaImageInput } from '../src/index.js';
@@ -1086,12 +1102,14 @@ describe('Pipeline (pure TypeScript)', () => {
       .split('\n')
       .filter((line) => /^import\s/.test(line) && !/^import\s+type\s/.test(line))
       .join('\n');
-    for (const codec of ['avif', 'png', 'jpeg', 'resize', 'quantize']) {
+    for (const codec of ['avif', 'png', 'jpeg', 'resize', 'quantize', 'ops', 'svg']) {
       expect(staticValueImports).not.toMatch(new RegExp(`from\\s+['"]\\./${codec}\\.js['"]`));
     }
     expect(source).toMatch(/await import\('\.\/resize\.js'\)/);
     expect(source).toMatch(/await import\('\.\/quantize\.js'\)/);
     expect(source).toMatch(/await import\('\.\/png\.js'\)/);
+    expect(source).toMatch(/await import\('\.\/ops\.js'\)/);
+    expect(source).toMatch(/await import\('\.\/svg\.js'\)/);
   });
 
   it('resize → quantize → encode("png") writes an indexed PNG without intermediate encodes', async () => {
@@ -1195,7 +1213,7 @@ describe('Pipeline (pure TypeScript)', () => {
       'quantize',
     ]);
 
-    expect(() => fromRgba(img).pipe({ op: 'blur', options: {} } as unknown as never)).toThrow(CodecError);
+    expect(() => fromRgba(img).pipe({ op: 'blurr', options: {} } as unknown as never)).toThrow(CodecError);
     await expect(
       fromRgba(img).pipe((() => ({ nope: true })) as unknown as never).encode(),
     ).rejects.toMatchObject({ code: 'INVALID_OPTION' });
@@ -1238,5 +1256,516 @@ describe('Pipeline (pure TypeScript)', () => {
     expect(decoded).toMatchObject({ width: 24, height: 16, colorType: 3 });
     const losslessResized = await encodePng(await resizeRgba(img, { width: 24 }), { level: 0 });
     expect(png.length).toBeLessThan(losslessResized.length);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 3 — ops, SVG rasterizer, pipeline integration
+// ---------------------------------------------------------------------------
+
+const srgbIcc = () => new Uint8Array(readFileSync(join(root, 'tests', 'fixtures', 'srgb.icc')));
+
+const grid = (w: number, h: number) =>
+  makeImage(w, h, (x, y) => [x * 10, y * 10, 7, 255]);
+
+describe('Ops — geometry (crop / trim / rotate / flip)', () => {
+  it('cropRgba copies the requested rectangle and validates bounds', async () => {
+    const img = grid(8, 6);
+    const out = await cropRgba(img, { x: 2, y: 1, width: 3, height: 4 });
+    expect(out).toMatchObject({ width: 3, height: 4 });
+    expect(out.rgba.length).toBe(3 * 4 * 4);
+    expect(Array.from(out.rgba.subarray(0, 4))).toEqual([20, 10, 7, 255]);
+    expect(Array.from(out.rgba.subarray(out.rgba.length - 4))).toEqual([40, 40, 7, 255]);
+
+    await expect(cropRgba(img, { x: 6, y: 0, width: 3, height: 1 })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(cropRgba(img, { x: 0, y: 0, width: 0, height: 1 })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(cropRgba(img, { x: 0.5, y: 0, width: 1, height: 1 })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(cropRgba(img, { x: 0, y: 0, width: 4, height: 4, maxPixels: 8 })).rejects.toMatchObject({
+      code: 'TOO_MANY_PIXELS',
+    });
+  });
+
+  it('trimRgba removes transparent and uniform borders and reports the offset', async () => {
+    // 10x8: transparent 2px frame around an opaque 6x4 block
+    const img = makeImage(10, 8, (x, y) =>
+      x >= 2 && x < 8 && y >= 2 && y < 6 ? [200, 100, 50, 255] : [9, 9, 9, 0],
+    );
+    const out = await trimRgba(img);
+    expect(out).toMatchObject({ x: 2, y: 2, width: 6, height: 4 });
+    expect(out.rgba.length).toBe(6 * 4 * 4);
+    expect(out.rgba.every((v, i) => (i % 4 === 3 ? v === 255 : true))).toBe(true);
+
+    // uniform image → 1×1 at origin
+    const flat = makeImage(5, 5, () => [1, 2, 3, 4]);
+    expect(await trimRgba(flat)).toMatchObject({ x: 0, y: 0, width: 1, height: 1 });
+
+    // opaque solid border with ±2 noise, tolerance 2 vs 0
+    const noisy = makeImage(8, 8, (x, y) =>
+      x >= 2 && x < 6 && y >= 2 && y < 6
+        ? [100, 100, 100, 255]
+        : [10 + (x % 2) * 2, 20, 30, 255],
+    );
+    expect(await trimRgba(noisy, { tolerance: 0 })).toMatchObject({ x: 1, y: 0, width: 7, height: 8 });
+    const trimmed = await trimRgba(noisy, { tolerance: 2 });
+    expect(trimmed).toMatchObject({ x: 2, y: 2, width: 4, height: 4 });
+    await expect(trimRgba(img, { tolerance: Number.NaN })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+  });
+
+  it('rotateRgba maps 90 / 180 / 270 and flipRgba mirrors', async () => {
+    const img = makeImage(3, 2, (x, y) => [x, y, 0, 255]);
+    const r90 = await rotateRgba(img, { degrees: 90 });
+    expect(r90).toMatchObject({ width: 2, height: 3 });
+    // (0,0) of the source ends up top-right after a clockwise turn
+    expect(Array.from(r90.rgba.subarray(((0 * 2 + 1) * 4), (0 * 2 + 1) * 4 + 4))).toEqual([0, 0, 0, 255]);
+    const r180 = await rotateRgba(img, { degrees: 180 });
+    expect(r180).toMatchObject({ width: 3, height: 2 });
+    expect(Array.from(r180.rgba.subarray((1 * 3 + 2) * 4, (1 * 3 + 2) * 4 + 4))).toEqual([0, 0, 0, 255]);
+    const r270 = await rotateRgba(img, { degrees: 270 });
+    expect(r270).toMatchObject({ width: 2, height: 3 });
+    // 270° then 90° = 360° → the original pixels
+    const back = await rotateRgba(r270, { degrees: 90 });
+    expect(Array.from(back.rgba)).toEqual(Array.from(img.rgba));
+    await expect(rotateRgba(img, { degrees: 45 as 90 })).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+
+    const h = await flipRgba(img);
+    expect(Array.from(h.rgba.subarray(0, 4))).toEqual([2, 0, 0, 255]);
+    const v = await flipRgba(img, { axis: 'vertical' });
+    expect(Array.from(v.rgba.subarray(0, 4))).toEqual([0, 1, 0, 255]);
+    expect(Array.from((await flipRgba(h)).rgba)).toEqual(Array.from(img.rgba));
+    await expect(flipRgba(img, { axis: 'diagonal' as 'horizontal' })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+  });
+});
+
+describe('Ops — compositing, filters, colour management', () => {
+  it('resolveGravity implements the 9 anchor points with offsets', () => {
+    expect(resolveGravity(100, 80, 20, 10, { gravity: 'top-left' })).toEqual({ x: 0, y: 0 });
+    expect(resolveGravity(100, 80, 20, 10, { gravity: 'center' })).toEqual({ x: 40, y: 35 });
+    expect(resolveGravity(100, 80, 20, 10, { gravity: 'bottom-right' })).toEqual({ x: 80, y: 70 });
+    expect(resolveGravity(100, 80, 20, 10, { gravity: 'bottom-right', x: -16, y: -8 })).toEqual({
+      x: 64,
+      y: 62,
+    });
+    expect(resolveGravity(100, 80, 20, 10, { x: 5, y: 6 })).toEqual({ x: 5, y: 6 });
+    expect(() => resolveGravity(1, 1, 1, 1, { gravity: 'middle' as 'center' })).toThrow(CodecError);
+  });
+
+  it('compositeRgba blends with opacity / gravity and clips out-of-bounds overlays', async () => {
+    const base = makeImage(8, 8, () => [0, 0, 0, 255]);
+    const red = makeImage(2, 2, () => [255, 0, 0, 255]);
+
+    const centred = await compositeRgba(base, red, { gravity: 'center' });
+    expect(centred).toMatchObject({ width: 8, height: 8 });
+    expect(Array.from(centred.rgba.subarray((3 * 8 + 3) * 4, (3 * 8 + 3) * 4 + 4))).toEqual([255, 0, 0, 255]);
+    expect(Array.from(centred.rgba.subarray((2 * 8 + 2) * 4, (2 * 8 + 2) * 4 + 4))).toEqual([0, 0, 0, 255]);
+
+    const half = await compositeRgba(base, red, { gravity: 'center', opacity: 0.5 });
+    expect(Array.from(half.rgba.subarray((3 * 8 + 3) * 4, (3 * 8 + 3) * 4 + 4))).toEqual([128, 0, 0, 255]);
+
+    // bottom-right with an inset offset; the overlay never leaves the canvas
+    const corner = await compositeRgba(base, red, { gravity: 'bottom-right', x: -1, y: -1 });
+    expect(Array.from(corner.rgba.subarray((6 * 8 + 6) * 4, (6 * 8 + 6) * 4 + 4))).toEqual([255, 0, 0, 255]);
+    expect(Array.from(corner.rgba.subarray((7 * 8 + 7) * 4, (7 * 8 + 7) * 4 + 4))).toEqual([0, 0, 0, 255]);
+
+    const outside = await compositeRgba(base, red, { x: 50, y: 50 });
+    expect(Array.from(outside.rgba)).toEqual(Array.from(base.rgba));
+
+    await expect(compositeRgba(base, red, { opacity: 2 })).resolves.toBeDefined();
+    await expect(compositeRgba(base, red, { opacity: 'x' as unknown as number })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(compositeRgba(base, red, { gravity: 'north' as 'top' })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+  });
+
+  it('blurRgba keeps flat images, spreads an impulse and never bleeds premultiplied colour', async () => {
+    const flat = makeImage(8, 8, () => [100, 150, 200, 255]);
+    expect(Array.from((await blurRgba(flat, { sigma: 2 })).rgba)).toEqual(Array.from(flat.rgba));
+    expect(Array.from((await blurRgba(flat, { sigma: 0 })).rgba)).toEqual(Array.from(flat.rgba));
+
+    const dot = makeImage(9, 9, (x, y) => (x === 4 && y === 4 ? [255, 255, 255, 255] : [0, 0, 0, 255]));
+    const blurred = await blurRgba(dot, { sigma: 1.5 });
+    const c = (4 * 9 + 4) * 4;
+    expect(blurred.rgba[c]).toBeLessThan(255);
+    expect(blurred.rgba[(4 * 9 + 3) * 4]).toBeGreaterThan(8);
+    expect(blurred.rgba[(4 * 9 + 3) * 4]).toBe(blurred.rgba[(4 * 9 + 5) * 4]);
+
+    // transparent bright-red pixels must not tint opaque black neighbours
+    const edge = makeImage(8, 4, (x) => (x < 4 ? [255, 0, 0, 0] : [0, 0, 0, 255]));
+    const soft = await blurRgba(edge, { sigma: 2 });
+    for (let x = 0; x < 8; x++) expect(soft.rgba[x * 4]).toBeLessThanOrEqual(2);
+
+    // sigma is clamped, never rejected or unbounded
+    const clamped = await blurRgba(flat, { sigma: 1e6 });
+    expect(Array.from(clamped.rgba)).toEqual(Array.from(flat.rgba));
+    await expect(blurRgba(flat, {} as never)).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+    await expect(blurRgba(flat, { sigma: Number.NaN })).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+  });
+
+  it('sharpenRgba is an unsharp mask and grayscaleRgba uses Rec. 709 luma', async () => {
+    const flat = makeImage(8, 8, () => [90, 90, 90, 255]);
+    expect(Array.from((await sharpenRgba(flat, { sigma: 1, amount: 1 })).rgba)).toEqual(Array.from(flat.rgba));
+
+    const step = makeImage(10, 4, (x) => {
+      const v = x < 5 ? 40 : 200;
+      return [v, v, v, 255];
+    });
+    const sharp = await sharpenRgba(step, { sigma: 1, amount: 1.5 });
+    expect(sharp.rgba[(0 * 10 + 4) * 4]).toBeLessThan(40);
+    expect(sharp.rgba[(0 * 10 + 5) * 4]).toBeGreaterThan(200);
+    expect(sharp.rgba[(0 * 10 + 0) * 4]).toBe(40);
+    const noop = await sharpenRgba(step, { amount: 0 });
+    expect(Array.from(noop.rgba)).toEqual(Array.from(step.rgba));
+    await expect(sharpenRgba(step, { sigma: 'x' as unknown as number })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+
+    const rgb = makeImage(4, 1, (x) => [
+      [255, 0, 0, 255],
+      [0, 255, 0, 128],
+      [0, 0, 255, 64],
+      [255, 255, 255, 255],
+    ][x] as [number, number, number, number]);
+    const gray = await grayscaleRgba(rgb);
+    expect(Array.from(gray.rgba)).toEqual([
+      54, 54, 54, 255, 182, 182, 182, 128, 18, 18, 18, 64, 255, 255, 255, 255,
+    ]);
+  });
+
+  it('convertIccToSrgb maps an sRGB profile to itself (±1), keeps alpha, rejects garbage', async () => {
+    const icc = srgbIcc();
+    expect(icc.length).toBe(616);
+    const img = makeImage(6, 4, (x, y) => [x * 40, y * 60, 128, 64 + x * 30]);
+    const out = await convertIccToSrgb(img, icc);
+    expect(out).toMatchObject({ width: 6, height: 4 });
+    for (let i = 0; i < img.rgba.length; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        expect(Math.abs(out.rgba[i + c] - img.rgba[i + c])).toBeLessThanOrEqual(1);
+      }
+      expect(out.rgba[i + 3]).toBe(img.rgba[i + 3]);
+    }
+    await expect(convertIccToSrgb(img, new TextEncoder().encode('not an icc profile'))).rejects.toMatchObject({
+      code: 'DECODE_FAILED',
+    });
+    await expect(convertIccToSrgb(img, new Uint8Array(0))).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+    await expect(convertIccToSrgb(img, 'icc' as unknown as Uint8Array)).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+  });
+
+  it('opsCodec() describes each export and a worker-style caller can drive the glue', async () => {
+    expect(OPS_SIGNATURES.blur).toEqual(['rgba', 'width', 'height', 'sigma', 'maxPixels']);
+    expect(OPS_SIGNATURES.composite).toEqual([
+      'base', 'baseWidth', 'baseHeight', 'overlay', 'overlayWidth', 'overlayHeight', 'x', 'y', 'opacity', 'maxPixels',
+    ]);
+    expect(opsCodec('blur', { sigma: 2 })).toMatchObject({
+      kind: 'worker-wasm',
+      format: 'rgba',
+      mimeType: null,
+      entry: 'blur_rgba',
+      guard: 'check_dimensions',
+      signature: OPS_SIGNATURES.blur,
+      options: { sigma: 2, maxPixels: 50_000_000 },
+    });
+    expect(opsCodec('sharpen')).toMatchObject({
+      entry: 'sharpen_rgba',
+      options: { sigma: 1, amount: 1, maxPixels: 50_000_000 },
+    });
+    expect(opsCodec('rotate', { degrees: 270 })).toMatchObject({
+      entry: 'rotate_rgba',
+      options: { degrees: 270 },
+    });
+    expect(opsCodec('flip', { axis: 'vertical' })).toMatchObject({
+      entry: 'flip_rgba',
+      options: { vertical: true },
+    });
+    expect(opsCodec('grayscale')).toMatchObject({ entry: 'grayscale_rgba' });
+    expect(opsCodec('icc')).toMatchObject({ entry: 'convert_icc_to_srgb' });
+    expect(() => opsCodec('blur', {})).toThrow(CodecError);
+    expect(() => opsCodec('rotate', { degrees: 45 as 90 })).toThrow(CodecError);
+    expect(() => opsCodec('blur', { sigma: Number.NaN })).toThrow(CodecError);
+    expect(() => opsCodec('blur', { sigma: Number.NaN })).toThrow(CodecError);
+    expect(() => opsCodec('unknown' as 'blur')).toThrow(CodecError);
+
+    const descriptor = opsCodec('blur', { sigma: 1 });
+    expect(String(descriptor.glueUrl)).toMatch(/wasm\/ops\/ops\.js$/);
+    expect(String(descriptor.wasm)).toMatch(/wasm\/ops\/ops_bg\.wasm$/);
+    const glue = (await import(descriptor.glueUrl)) as {
+      default: (input: { module_or_path: Uint8Array }) => Promise<unknown>;
+      check_dimensions: (w: number, h: number, maxPixels: number) => void;
+      blur_rgba: (...args: unknown[]) => Uint8Array;
+    };
+    await glue.default({ module_or_path: wasmBytes('ops') });
+    const img = makeImage(8, 8, () => [100, 150, 200, 255]);
+    glue.check_dimensions(img.width, img.height, descriptor.options.maxPixels);
+    const out = glue.blur_rgba(img.rgba, img.width, img.height, descriptor.options.sigma, descriptor.options.maxPixels);
+    expect(out.length).toBe(8 * 8 * 4);
+    expect(Array.from(out.subarray(0, 4))).toEqual([100, 150, 200, 255]);
+  });
+
+  it('ops respect maxPixels and buffer length guards', async () => {
+    const img = makeImage(32, 32, () => [1, 2, 3, 255]);
+    for (const call of [
+      () => cropRgba(img, { x: 0, y: 0, width: 16, height: 16, maxPixels: 100 }),
+      () => trimRgba(img, { maxPixels: 100 }),
+      () => rotateRgba(img, { degrees: 90, maxPixels: 100 }),
+      () => flipRgba(img, { maxPixels: 100 }),
+      () => compositeRgba(img, img, { maxPixels: 100 }),
+      () => blurRgba(img, { sigma: 1, maxPixels: 100 }),
+      () => sharpenRgba(img, { maxPixels: 100 }),
+      () => grayscaleRgba(img, { maxPixels: 100 }),
+      () => convertIccToSrgb(img, srgbIcc(), { maxPixels: 100 }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ name: 'CodecError', code: 'TOO_MANY_PIXELS' });
+    }
+    const short = { rgba: new Uint8Array(10), width: 8, height: 8 };
+    await expect(cropRgba(short, { x: 0, y: 0, width: 4, height: 4 })).rejects.toMatchObject({
+      code: 'BUFFER_LENGTH_MISMATCH',
+    });
+    await expect(blurRgba(short, { sigma: 1 })).rejects.toMatchObject({ code: 'BUFFER_LENGTH_MISMATCH' });
+    const huge = { rgba: new Uint8Array(16), width: 0xffff_ffff, height: 0xffff_ffff };
+    await expect(grayscaleRgba(huge)).rejects.toMatchObject({ code: 'TOO_MANY_PIXELS' });
+    const zero = { rgba: new Uint8Array(0), width: 0, height: 0 };
+    await expect(blurRgba(zero, { sigma: 1 })).rejects.toMatchObject({ code: 'INVALID_DIMENSIONS' });
+  });
+});
+
+describe('SVG rasterizer', () => {
+  const RED_RECT = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="0 0 20 10"><rect width="20" height="10" fill="#ff0000"/></svg>';
+
+  it('rasterizes original size, contain letterbox, stretch and cover', async () => {
+    const original = await rasterizeSvg(RED_RECT);
+    expect(original).toMatchObject({ width: 20, height: 10 });
+    expect(Array.from(original.rgba.subarray(0, 4))).toEqual([255, 0, 0, 255]);
+
+    const contained = await rasterizeSvg(RED_RECT, { width: 10, height: 10, fitTo: 'contain' });
+    expect(contained).toMatchObject({ width: 10, height: 10 });
+    // 20×10 scaled to 10×5, centred: rows 3..7 red, row 0 transparent
+    expect(Array.from(contained.rgba.subarray((0 * 10 + 5) * 4, (0 * 10 + 5) * 4 + 4))).toEqual([0, 0, 0, 0]);
+    expect(Array.from(contained.rgba.subarray((5 * 10 + 5) * 4, (5 * 10 + 5) * 4 + 4))).toEqual([255, 0, 0, 255]);
+
+    const stretched = await rasterizeSvg(RED_RECT, { width: 10, height: 10, fitTo: 'stretch' });
+    expect(stretched.rgba.length).toBe(10 * 10 * 4);
+    expect(stretched.rgba[3]).toBe(255); // corner painted
+
+    const covered = await rasterizeSvg(RED_RECT, { width: 10, height: 10, fitTo: 'cover' });
+    expect(covered).toMatchObject({ width: 10, height: 10 });
+    expect(Array.from(covered.rgba.subarray(0, 4))).toEqual([255, 0, 0, 255]);
+  });
+
+  it('derives the missing dimension, paints a background and accepts bytes', async () => {
+    const byWidth = await rasterizeSvg(RED_RECT, { width: 10 });
+    expect(byWidth).toMatchObject({ width: 10, height: 5 });
+    const byHeight = await rasterizeSvg(RED_RECT, { height: 4 });
+    expect(byHeight).toMatchObject({ width: 8, height: 4 });
+
+    const withBg = await rasterizeSvg(RED_RECT, {
+      width: 10,
+      height: 10,
+      fitTo: 'contain',
+      background: [0, 0, 255, 255],
+    });
+    expect(Array.from(withBg.rgba.subarray(0, 4))).toEqual([0, 0, 255, 255]);
+    expect(Array.from(withBg.rgba.subarray((5 * 10 + 5) * 4, (5 * 10 + 5) * 4 + 4))).toEqual([255, 0, 0, 255]);
+
+    const bytes = await rasterizeSvg(new TextEncoder().encode(RED_RECT));
+    expect(bytes).toMatchObject({ width: 20, height: 10 });
+    expect(SVG_FIT_IDS).toEqual({ original: 0, contain: 1, stretch: 2, cover: 3 });
+  });
+
+  it('rejects malformed SVG, bad options and oversized requests', async () => {
+    await expect(rasterizeSvg('<svg')).rejects.toMatchObject({ code: 'DECODE_FAILED' });
+    await expect(rasterizeSvg('')).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+    await expect(rasterizeSvg(12 as unknown as string)).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+    await expect(rasterizeSvg(RED_RECT, { fitTo: 'fill' as 'contain' })).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(rasterizeSvg(RED_RECT, { width: -1 })).rejects.toMatchObject({
+      code: 'INVALID_DIMENSIONS',
+    });
+    await expect(rasterizeSvg(RED_RECT, { width: 1.5 })).rejects.toMatchObject({
+      code: 'INVALID_DIMENSIONS',
+    });
+    await expect(
+      rasterizeSvg(RED_RECT, { width: 10, background: [1, 2, 3] as unknown as [number, number, number, number] }),
+    ).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+    await expect(
+      rasterizeSvg(RED_RECT, { width: 10, height: 10, maxPixels: 50 }),
+    ).rejects.toMatchObject({ code: 'TOO_MANY_PIXELS' });
+    const huge = '<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"></svg>';
+    await expect(rasterizeSvg(huge)).rejects.toMatchObject({ code: 'TOO_MANY_PIXELS' });
+  });
+
+  it('svgCodec() describes rasterize_svg and a worker can drive it', async () => {
+    expect(svgCodec({ width: 32, fitTo: 'stretch', background: [1, 2, 3, 4] })).toMatchObject({
+      kind: 'worker-wasm',
+      format: 'svg',
+      mimeType: 'image/svg+xml',
+      entry: 'rasterize_svg',
+      guard: 'check_dimensions',
+      signature: ['svg', 'width', 'height', 'fit', 'background', 'maxPixels'],
+      options: { width: 32, height: 0, fit: 2, maxPixels: 50_000_000 },
+    });
+    const descriptor = svgCodec({ width: 10, height: 10, fitTo: 'contain' });
+    expect(descriptor.options.fit).toBe(1);
+    expect(Array.from(descriptor.options.background)).toEqual([]);
+    expect(String(descriptor.glueUrl)).toMatch(/wasm\/svg\/svg\.js$/);
+
+    const glue = (await import(descriptor.glueUrl)) as {
+      default: (input: { module_or_path: Uint8Array }) => Promise<unknown>;
+      rasterize_svg: (...args: unknown[]) => Uint8Array;
+    };
+    await glue.default({ module_or_path: wasmBytes('svg') });
+    const packed = glue.rasterize_svg(
+      new TextEncoder().encode(RED_RECT),
+      descriptor.options.width,
+      descriptor.options.height,
+      descriptor.options.fit,
+      descriptor.options.background,
+      descriptor.options.maxPixels,
+    );
+    const view = new DataView(packed.buffer, packed.byteOffset, 8);
+    expect(view.getUint32(0, true)).toBe(10);
+    expect(view.getUint32(4, true)).toBe(10);
+    expect(packed.length).toBe(8 + 10 * 10 * 4);
+  });
+});
+
+describe('Pipeline — Phase 3 (SVG source + ops steps)', () => {
+  const SVG_RECT = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#ff0000"/></svg>';
+
+  it('fromSvg → resize → composite → sharpen → encode("png") stays one buffer', async () => {
+    const overlay = makeImage(4, 4, () => [0, 255, 0, 255]);
+    const png = await fromSvg(SVG_RECT, { width: 80, height: 40, fitTo: 'contain' })
+      .resize({ width: 32, height: 16 })
+      .composite(overlay, { gravity: 'center' })
+      .sharpen({ sigma: 1, amount: 1 })
+      .encode('png');
+
+    expect(Array.from(png.subarray(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const decoded = decodePng(png);
+    expect(decoded.width).toBe(32);
+    expect(decoded.height).toBe(16);
+    expect(decoded.colorType).toBe(2);
+    // centre is the green overlay, edges stay red
+    const centre = ((8 * 32) + 16) * 4;
+    expect(Array.from(decoded.rgba.subarray(centre, centre + 4))).toEqual([0, 255, 0, 255]);
+    const corner = (1 * 32 + 1) * 4;
+    expect(decoded.rgba[corner]).toBeGreaterThan(240);
+    expect(decoded.rgba[corner + 1]).toBeLessThan(15);
+  }, 60_000);
+
+  it('the full chain encodes to AVIF and JPEG too', async () => {
+    const overlay = makeImage(2, 2, () => [255, 255, 255, 128]);
+    const jpeg = await fromSvg(SVG_RECT, { width: 32 })
+      .resize({ width: 16 })
+      .composite(overlay, { gravity: 'bottom-right' })
+      .sharpen({ sigma: 1 })
+      .encode('jpeg', { quality: 80 });
+    expect(Array.from(jpeg.subarray(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+
+    const avif = await fromSvg(SVG_RECT, { width: 16 })
+      .resize({ width: 16 })
+      .composite(overlay, { gravity: 'center', opacity: 0.5 })
+      .sharpen({ sigma: 1, amount: 0.5 })
+      .encode('avif', { quality: 50, speed: 10 });
+    expect(ascii(avif, 4, 8)).toBe('ftyp');
+    expect(ascii(avif, 8, 12)).toBe('avif');
+  }, 60_000);
+
+  it('supports every ops step through methods, pipe() names and step objects', async () => {
+    const base = photo(32, 32);
+    const overlay = makeImage(4, 4, () => [255, 255, 0, 255]);
+
+    const viaMethods = await fromRgba(base)
+      .crop({ x: 4, y: 4, width: 16, height: 16 })
+      .rotate({ degrees: 90 })
+      .flip({ axis: 'vertical' })
+      .composite(overlay, { gravity: 'top-left' })
+      .grayscale()
+      .toRgba();
+    expect(viaMethods).toMatchObject({ width: 16, height: 16 });
+
+    const viaNames = await fromRgba(base)
+      .pipe('crop', { x: 4, y: 4, width: 16, height: 16 })
+      .pipe('rotate', { degrees: 90 })
+      .pipe('flip', { axis: 'vertical' })
+      .pipe('composite', { overlay, gravity: 'top-left' })
+      .pipe('grayscale')
+      .toRgba();
+    expect(Array.from(viaNames.rgba)).toEqual(Array.from(viaMethods.rgba));
+
+    const viaObjects = await fromRgba(base)
+      .pipe({ op: 'crop', options: { x: 4, y: 4, width: 16, height: 16 } })
+      .pipe({ op: 'rotate', options: { degrees: 90 } })
+      .pipe({ op: 'flip', options: { axis: 'vertical' } })
+      .pipe({ op: 'grayscale', options: {} })
+      .toRgba();
+    const plain = await grayscaleRgba(
+      await flipRgba(await rotateRgba(await cropRgba(base, { x: 4, y: 4, width: 16, height: 16 }), { degrees: 90 }), { axis: 'vertical' }),
+    );
+    expect(Array.from(viaObjects.rgba)).toEqual(Array.from(plain.rgba));
+
+    const blurred = await fromRgba(base).blur({ sigma: 2 }).toRgba();
+    expect(Array.from(blurred.rgba)).toEqual(Array.from((await blurRgba(base, { sigma: 2 })).rgba));
+
+    const trimmed = await fromRgba(
+      makeImage(16, 16, (x, y) => (x >= 4 && x < 12 && y >= 4 && y < 12 ? [9, 9, 9, 255] : [0, 0, 0, 0])),
+    )
+      .trim()
+      .toRgba();
+    expect(trimmed).toMatchObject({ width: 8, height: 8 });
+
+    const icc = await fromRgba(base).convertIcc(srgbIcc()).toRgba();
+    expect(Array.from(icc.rgba)).toEqual(Array.from((await convertIccToSrgb(base, srgbIcc())).rgba));
+
+    const pipeline = fromRgba(base).crop({ x: 0, y: 0, width: 8, height: 8 }).blur({ sigma: 1 });
+    expect(pipeline.steps.map((step) => (typeof step === 'function' ? 'fn' : step.op))).toEqual(['crop', 'blur']);
+  }, 60_000);
+
+  it('ops after quantize expand the palette, then re-quantize on encode', async () => {
+    const base = noisyPhoto(48, 32);
+    const rgba = await fromRgba(base).quantize({ colors: 16, dither: 'none' }).blur({ sigma: 1 }).toRgba();
+    expect(rgba).toMatchObject({ width: 48, height: 32 });
+    expect(Array.from(rgba.rgba)).not.toEqual(Array.from(base.rgba));
+
+    const png = await fromRgba(base)
+      .quantize({ colors: 16, dither: 'none' })
+      .blur({ sigma: 1 })
+      .quantize({ colors: 16, dither: 'none' })
+      .encode('png');
+    expect(decodePng(png).colorType).toBe(3);
+    expect(png.length).toBeLessThan((await encodePng(base, { level: 1 })).length);
+  });
+
+  it('validates step options eagerly where possible and rejects bad steps', async () => {
+    const base = photo(16, 16);
+    expect(() => fromSvg('x').pipe('crop', undefined as never)).toThrow(CodecError);
+    expect(() => fromRgba(base).pipe({ op: 'nope', options: {} } as never)).toThrow(CodecError);
+    expect(() => fromRgba(base).pipe({ op: 'blur' } as never)).toThrow(CodecError);
+    expect(() => fromRgba(base).pipe('unknown' as never)).toThrow(CodecError);
+    await expect(fromRgba(base).blur({} as never).encode()).rejects.toMatchObject({ code: 'INVALID_OPTION' });
+    await expect(fromRgba(base).rotate({ degrees: 45 as 90 }).encode()).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(fromRgba(base).crop({ x: 0, y: 0, width: 100, height: 100 }).encode()).rejects.toMatchObject({
+      code: 'INVALID_OPTION',
+    });
+    await expect(fromRgba(base).convertIcc(new Uint8Array([1, 2, 3])).encode()).rejects.toMatchObject({
+      code: 'DECODE_FAILED',
+    });
+    await expect(
+      fromRgba(base).composite(base).encode('png', {}),
+    ).resolves.toBeInstanceOf(Uint8Array);
   });
 });

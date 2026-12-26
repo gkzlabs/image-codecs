@@ -40,6 +40,24 @@ export {
   type WasmLoadOptions,
   type WasmSource,
   type WorkerCodecDescriptor,
+  type BlurOptions,
+  type CompositeGravity,
+  type CompositeOptions,
+  type CropOptions,
+  type FlipAxis,
+  type FlipOptions,
+  type IccOptions,
+  type OpsDescriptorOptions,
+  type OpsOperation,
+  type RgbaColor,
+  type RotateOptions,
+  type SharpenOptions,
+  type SvgDescriptorOptions,
+  type SvgFit,
+  type SvgInput,
+  type SvgRasterizeOptions,
+  type TrimOptions,
+  type TrimResult,
 } from './types.js';
 
 export {
@@ -100,13 +118,61 @@ export {
 
 export {
   fromRgba,
+  fromSvg,
   type Pipeline,
+  type PipelineBlurOptions,
+  type PipelineCompositeOptions,
+  type PipelineCropOptions,
   type PipelineEncodeTarget,
+  type PipelineFlipOptions,
+  type PipelineIccOptions,
   type PipelineImage,
   type PipelineQuantizeOptions,
   type PipelineResizeOptions,
+  type PipelineRotateOptions,
+  type PipelineSharpenOptions,
   type PipelineStep,
+  type PipelineStepName,
+  type PipelineTrimOptions,
 } from './pipeline.js';
+
+export {
+  OPS_DEFAULTS,
+  OPS_ENTRIES,
+  OPS_MAX_ICC_BYTES,
+  OPS_MAX_SHARPEN_AMOUNT,
+  OPS_MAX_SHARPEN_SIGMA,
+  OPS_MAX_SIGMA,
+  OPS_MIME_TYPE,
+  OPS_SIGNATURES,
+  blurRgba,
+  compositeRgba,
+  convertIccToSrgb,
+  cropRgba,
+  flipRgba,
+  grayscaleRgba,
+  opsCodec,
+  resolveGravity,
+  rotateRgba,
+  sharpenRgba,
+  trimRgba,
+  type OpsCallOptions,
+  type OpsDescriptorInput,
+  type OpsLoadOptions,
+} from './ops.js';
+
+export {
+  SVG_DEFAULTS,
+  SVG_FIT_IDS,
+  SVG_MIME_TYPE,
+  SVG_SIGNATURE,
+  rasterizeSvg,
+  resolveSvgBackground,
+  resolveSvgFit,
+  svgCodec,
+  type SvgCallOptions,
+  type SvgCodecOptions,
+} from './svg.js';
 
 import { createAvifEncoder, type AvifCallOptions } from './avif.js';
 import { createJpegEncoder, type JpegCallOptions } from './jpeg.js';

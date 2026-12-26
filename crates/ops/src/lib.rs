@@ -1,0 +1,1017 @@
+//! Pixel operations for `@gkzlabs/image-codecs/ops` — all Pure Rust, no C.
+//!
+//! Geometry: `crop_rgba`, `trim_rgba` (auto-trim a uniform / transparent
+//! border), `rotate_rgba` (90/180/270), `flip_rgba`.
+//! Compositing: `composite_rgba` (source-over, straight RGBA, opacity, offsets;
+//! gravity is resolved in JS).
+//! Filters: `blur_rgba` (separable Gaussian on premultiplied alpha),
+//! `sharpen_rgba` (unsharp mask), `grayscale_rgba` (Rec. 709 luma).
+//! Colour management: `convert_icc_to_srgb` (moxcms, 8-bit RGBA profile → sRGB).
+//!
+//! Every function validates its inputs with `validate_rgba` /
+//! `validate_dimensions` (`max_pixels` guard) before allocating, is
+//! deterministic (no floats with fast-math, no hash iteration order), and
+//! returns a `"CODE: message"` error string on failure.
+
+use image_codecs_common::{validate_dimensions, validate_rgba, CodecError};
+use moxcms::{ColorProfile, Layout, TransformOptions};
+use wasm_bindgen::prelude::*;
+
+/// Guard called from JS *before* pixel data crosses into WASM memory.
+#[wasm_bindgen]
+pub fn check_dimensions(width: u32, height: u32, max_pixels: u32) -> Result<(), JsValue> {
+    validate_dimensions(width, height, max_pixels)
+        .map_err(|e: CodecError| JsValue::from_str(&e.to_wire(width, height, max_pixels)))
+}
+
+/// Largest ICC profile accepted (bytes) — keeps LUT allocation bounded.
+pub const MAX_ICC_BYTES: usize = 4 * 1024 * 1024;
+
+/// Largest Gaussian sigma accepted (radius ≤ 3σ = 192 px).
+pub const MAX_SIGMA: f32 = 64.0;
+
+fn wire(code: CodecError, msg: impl AsRef<str>) -> String {
+    format!("{}: {}", code.code(), msg.as_ref())
+}
+
+// ---------------------------------------------------------------------------
+// Geometry
+// ---------------------------------------------------------------------------
+
+/// Copy the `out_w × out_h` rectangle at (`x`, `y`) out of an RGBA image.
+pub fn crop_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    out_w: u32,
+    out_h: u32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    validate_dimensions(out_w, out_h, max_pixels)
+        .map_err(|e| e.to_wire(out_w, out_h, max_pixels))?;
+    if (x as u64) + (out_w as u64) > width as u64 || (y as u64) + (out_h as u64) > height as u64 {
+        return Err(wire(
+            CodecError::UnsupportedOption,
+            format!(
+                "crop rectangle {out_w}x{out_h} at ({x}, {y}) exceeds the {width}x{height} image"
+            ),
+        ));
+    }
+    let src_stride = width as usize * 4;
+    let row = out_w as usize * 4;
+    let mut out = Vec::with_capacity(row * out_h as usize);
+    for yy in 0..out_h as usize {
+        let start = (y as usize + yy) * src_stride + x as usize * 4;
+        out.extend_from_slice(&rgba[start..start + row]);
+    }
+    Ok(out)
+}
+
+/// Two pixels count as the same when every channel differs by at most
+/// `tolerance`; two fully transparent pixels always match (their RGB is
+/// invisible), which is what a transparent border needs.
+fn pixels_match(a: &[u8], b: &[u8], tolerance: u8) -> bool {
+    if a[3] == 0 && b[3] == 0 {
+        return true;
+    }
+    let mut i = 0;
+    while i < 4 {
+        if a[i].abs_diff(b[i]) > tolerance {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> &[u8] {
+    let o = (y * width + x) * 4;
+    &rgba[o..o + 4]
+}
+
+/// Auto-trim the border that matches the top-left pixel (`tolerance` = max
+/// per-channel difference, 0 = exact; fully transparent pixels always match).
+///
+/// Returns the packed result `u32 LE x, y, width, height` (16 bytes) followed
+/// by the trimmed RGBA pixels. A uniform image trims to `1 × 1` at (0, 0).
+pub fn trim_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    tolerance: u8,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    let (w, h) = (width as usize, height as usize);
+    let reference = &rgba[0..4];
+
+    let row_differs = |y: usize| -> bool {
+        (0..w).any(|x| !pixels_match(pixel(rgba, w, x, y), reference, tolerance))
+    };
+    let col_differs = |x: usize, top: usize, bottom: usize| -> bool {
+        (top..=bottom).any(|y| !pixels_match(pixel(rgba, w, x, y), reference, tolerance))
+    };
+
+    let (mut top, mut bottom, mut left, mut right) = (0usize, h - 1, 0usize, w - 1);
+    while top < h && !row_differs(top) {
+        top += 1;
+    }
+    if top == h {
+        // uniform image → 1×1 at (0, 0)
+        let mut out = Vec::with_capacity(16 + 4);
+        for v in [0u32, 0, 1, 1] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(reference);
+        return Ok(out);
+    }
+    while bottom > top && !row_differs(bottom) {
+        bottom -= 1;
+    }
+    while !col_differs(left, top, bottom) {
+        left += 1;
+    }
+    while right > left && !col_differs(right, top, bottom) {
+        right -= 1;
+    }
+
+    let out_w = right - left + 1;
+    let out_h = bottom - top + 1;
+    let mut out = Vec::with_capacity(16 + out_w * out_h * 4);
+    for v in [left as u32, top as u32, out_w as u32, out_h as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for y in top..=bottom {
+        let start = (y * w + left) * 4;
+        out.extend_from_slice(&rgba[start..start + out_w * 4]);
+    }
+    Ok(out)
+}
+
+/// Rotate 90 / 180 / 270 degrees clockwise. Output dimensions: 90/270 swap
+/// width and height.
+pub fn rotate_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    degrees: u16,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    let (w, h) = (width as usize, height as usize);
+    if !matches!(degrees, 90 | 180 | 270) {
+        return Err(wire(
+            CodecError::UnsupportedOption,
+            format!("rotate degrees must be 90, 180 or 270, got {degrees}"),
+        ));
+    }
+    let (out_w, out_h) = if degrees == 180 { (w, h) } else { (h, w) };
+    let mut out = vec![0u8; out_w * out_h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (nx, ny) = match degrees {
+                90 => (h - 1 - y, x),
+                180 => (w - 1 - x, h - 1 - y),
+                _ => (y, w - 1 - x),
+            };
+            let src = (y * w + x) * 4;
+            let dst = (ny * out_w + nx) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    Ok(out)
+}
+
+/// Mirror horizontally (`vertical == false`) or vertically (`true`).
+pub fn flip_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    vertical: bool,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; rgba.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (nx, ny) = if vertical {
+                (x, h - 1 - y)
+            } else {
+                (w - 1 - x, y)
+            };
+            let src = (y * w + x) * 4;
+            let dst = (ny * w + nx) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Compositing
+// ---------------------------------------------------------------------------
+
+fn to_u8(v: f32) -> u8 {
+    v.round().clamp(0.0, 255.0) as u8
+}
+
+/// Source-over composite of `overlay` onto `base` at integer offset (`x`, `y`)
+/// with `opacity` (0..=1) multiplying the overlay alpha. Straight RGBA in and
+/// out; blending is done per pixel and rounded to nearest.
+pub fn composite_rgba_native(
+    base: &[u8],
+    base_w: u32,
+    base_h: u32,
+    overlay: &[u8],
+    overlay_w: u32,
+    overlay_h: u32,
+    x: i32,
+    y: i32,
+    opacity: f32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(base, base_w, base_h, max_pixels)
+        .map_err(|e| e.to_wire(base_w, base_h, max_pixels))?;
+    validate_rgba(overlay, overlay_w, overlay_h, max_pixels)
+        .map_err(|e| e.to_wire(overlay_w, overlay_h, max_pixels))?;
+    let opacity = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let mut out = base.to_vec();
+    if opacity == 0.0 {
+        return Ok(out);
+    }
+    let (bw, bh) = (base_w as usize, base_h as usize);
+    let (ow, oh) = (overlay_w as usize, overlay_h as usize);
+    for oy in 0..oh {
+        let dy = y as i64 + oy as i64;
+        if dy < 0 || dy >= bh as i64 {
+            continue;
+        }
+        for ox in 0..ow {
+            let dx = x as i64 + ox as i64;
+            if dx < 0 || dx >= bw as i64 {
+                continue;
+            }
+            let s = (oy * ow + ox) * 4;
+            let d = (dy as usize * bw + dx as usize) * 4;
+            let sa = overlay[s + 3] as f32 / 255.0 * opacity;
+            if sa <= 0.0 {
+                continue;
+            }
+            let da = base[d + 3] as f32 / 255.0;
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 0.0 {
+                out[d..d + 4].copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            for c in 0..3 {
+                let src = overlay[s + c] as f32;
+                let dst = base[d + c] as f32;
+                let v = (src * sa + dst * da * (1.0 - sa)) / out_a;
+                out[d + c] = to_u8(v);
+            }
+            out[d + 3] = to_u8(out_a * 255.0);
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Filters
+// ---------------------------------------------------------------------------
+
+/// Straight RGBA8 → premultiplied f32 (`r*a, g*a, b*a, a` with `a` in 0..255).
+fn to_premul(rgba: &[u8]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let a = px[3] as f32 / 255.0;
+        out.push(px[0] as f32 * a);
+        out.push(px[1] as f32 * a);
+        out.push(px[2] as f32 * a);
+        out.push(px[3] as f32);
+    }
+    out
+}
+
+/// Premultiplied f32 → straight RGBA8 (un-premultiply, round to nearest).
+fn from_premul(buf: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(buf.len());
+    for px in buf.chunks_exact(4) {
+        let a = px[3].clamp(0.0, 255.0);
+        if a <= 0.0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        let scale = 255.0 / a;
+        out.push(to_u8(px[0].clamp(0.0, a) * scale));
+        out.push(to_u8(px[1].clamp(0.0, a) * scale));
+        out.push(to_u8(px[2].clamp(0.0, a) * scale));
+        out.push(to_u8(a));
+    }
+    out
+}
+
+fn gaussian_kernel(sigma: f32) -> Vec<f32> {
+    let radius = ((3.0 * sigma).ceil() as usize).max(1);
+    let mut kernel = Vec::with_capacity(radius * 2 + 1);
+    let denom = 2.0 * sigma * sigma;
+    let mut sum = 0.0f32;
+    for k in -(radius as i32)..=(radius as i32) {
+        let v = (-((k * k) as f32) / denom).exp();
+        kernel.push(v);
+        sum += v;
+    }
+    for v in &mut kernel {
+        *v /= sum;
+    }
+    kernel
+}
+
+/// Separable Gaussian blur on premultiplied f32 buffer (edges clamped).
+fn blur_premul(buf: &[f32], width: usize, height: usize, sigma: f32) -> Vec<f32> {
+    let kernel = gaussian_kernel(sigma);
+    let radius = kernel.len() / 2;
+    let mut tmp = vec![0.0f32; buf.len()];
+
+    for y in 0..height {
+        for x in 0..width {
+            let mut acc = [0.0f32; 4];
+            for (k, w) in kernel.iter().enumerate() {
+                let sx = (x as i32 + k as i32 - radius as i32).clamp(0, width as i32 - 1) as usize;
+                let s = (y * width + sx) * 4;
+                for c in 0..4 {
+                    acc[c] += buf[s + c] * w;
+                }
+            }
+            let d = (y * width + x) * 4;
+            tmp[d..d + 4].copy_from_slice(&acc);
+        }
+    }
+
+    let mut out = vec![0.0f32; buf.len()];
+    for y in 0..height {
+        for x in 0..width {
+            let mut acc = [0.0f32; 4];
+            for (k, w) in kernel.iter().enumerate() {
+                let sy = (y as i32 + k as i32 - radius as i32).clamp(0, height as i32 - 1) as usize;
+                let s = (sy * width + x) * 4;
+                for c in 0..4 {
+                    acc[c] += tmp[s + c] * w;
+                }
+            }
+            let d = (y * width + x) * 4;
+            out[d..d + 4].copy_from_slice(&acc);
+        }
+    }
+    out
+}
+
+/// Separable Gaussian blur, `sigma` clamped to `0..=MAX_SIGMA` (0 = copy).
+/// Runs on premultiplied alpha so transparent pixels never bleed colour, then
+/// un-premultiplies back to straight RGBA.
+pub fn blur_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    sigma: f32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    let sigma = if sigma.is_finite() {
+        sigma.clamp(0.0, MAX_SIGMA)
+    } else {
+        0.0
+    };
+    if sigma <= 0.0 {
+        return Ok(rgba.to_vec());
+    }
+    let premul = to_premul(rgba);
+    Ok(from_premul(&blur_premul(
+        &premul,
+        width as usize,
+        height as usize,
+        sigma,
+    )))
+}
+
+/// Unsharp mask: `orig + amount * (orig - gaussian(orig, sigma))` on
+/// premultiplied channels, alpha unchanged. `sigma` 0.1..=10, `amount` 0..=10
+/// (amount 0 = copy).
+pub fn sharpen_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    sigma: f32,
+    amount: f32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    let sigma = if sigma.is_finite() {
+        sigma.clamp(0.1, 10.0)
+    } else {
+        1.0
+    };
+    let amount = if amount.is_finite() {
+        amount.clamp(0.0, 10.0)
+    } else {
+        0.0
+    };
+    if amount <= 0.0 {
+        return Ok(rgba.to_vec());
+    }
+    let premul = to_premul(rgba);
+    let blurred = blur_premul(&premul, width as usize, height as usize, sigma);
+    let mut out = premul.clone();
+    for (o, (orig, blur)) in out
+        .chunks_exact_mut(4)
+        .zip(premul.chunks_exact(4).zip(blurred.chunks_exact(4)))
+    {
+        let a = orig[3];
+        for c in 0..3 {
+            let v = orig[c] + amount * (orig[c] - blur[c]);
+            o[c] = v.clamp(0.0, a);
+        }
+        o[3] = a;
+    }
+    Ok(from_premul(&out))
+}
+
+/// Rec. 709 luma (`0.2126 R + 0.7152 G + 0.0722 B`), alpha preserved.
+pub fn grayscale_rgba_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    let mut out = rgba.to_vec();
+    for px in out.chunks_exact_mut(4) {
+        let y = to_u8(0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32);
+        px[0] = y;
+        px[1] = y;
+        px[2] = y;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Colour management (moxcms)
+// ---------------------------------------------------------------------------
+
+/// Convert RGBA8 pixels carrying an ICC profile (bytes) to sRGB with moxcms.
+///
+/// The profile is parsed as an 8-bit RGBA → sRGB transform; alpha is copied
+/// through untouched. Profile parse failures are `DECODE_FAILED`, profiles that
+/// cannot be transformed to sRGB are `UNSUPPORTED_OPTION`.
+pub fn convert_icc_to_srgb_native(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    icc: &[u8],
+    max_pixels: u32,
+) -> Result<Vec<u8>, String> {
+    validate_rgba(rgba, width, height, max_pixels)
+        .map_err(|e| e.to_wire(width, height, max_pixels))?;
+    if icc.is_empty() || icc.len() > MAX_ICC_BYTES {
+        return Err(wire(
+            CodecError::UnsupportedOption,
+            format!(
+                "ICC profile must be 1..={MAX_ICC_BYTES} bytes, got {}",
+                icc.len()
+            ),
+        ));
+    }
+    let src = ColorProfile::new_from_slice(icc).map_err(|e| {
+        wire(
+            CodecError::DecodeFailed,
+            format!("invalid ICC profile: {e}"),
+        )
+    })?;
+    let dst = ColorProfile::new_srgb();
+    let transform = src
+        .create_transform_8bit(
+            Layout::Rgba,
+            &dst,
+            Layout::Rgba,
+            TransformOptions::default(),
+        )
+        .map_err(|e| {
+            wire(
+                CodecError::UnsupportedOption,
+                format!("ICC profile cannot be converted to sRGB: {e}"),
+            )
+        })?;
+
+    let row = width as usize * 4;
+    let mut out = vec![0u8; rgba.len()];
+    for (src_row, dst_row) in rgba.chunks_exact(row).zip(out.chunks_exact_mut(row)) {
+        transform.transform(src_row, dst_row).map_err(|e| {
+            wire(
+                CodecError::EncodeFailed,
+                format!("ICC transform failed: {e}"),
+            )
+        })?;
+        // Alpha is not a colour — keep the source alpha byte-for-byte.
+        for i in 0..width as usize {
+            dst_row[i * 4 + 3] = src_row[i * 4 + 3];
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// WASM entry points
+// ---------------------------------------------------------------------------
+
+#[wasm_bindgen]
+pub fn crop_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    out_width: u32,
+    out_height: u32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    crop_rgba_native(rgba, width, height, x, y, out_width, out_height, max_pixels)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn trim_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    tolerance: u8,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    trim_rgba_native(rgba, width, height, tolerance, max_pixels).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn rotate_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    degrees: u16,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    rotate_rgba_native(rgba, width, height, degrees, max_pixels).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn flip_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    vertical: bool,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    flip_rgba_native(rgba, width, height, vertical, max_pixels).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn composite_rgba(
+    base: &[u8],
+    base_width: u32,
+    base_height: u32,
+    overlay: &[u8],
+    overlay_width: u32,
+    overlay_height: u32,
+    x: i32,
+    y: i32,
+    opacity: f32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    composite_rgba_native(
+        base,
+        base_width,
+        base_height,
+        overlay,
+        overlay_width,
+        overlay_height,
+        x,
+        y,
+        opacity,
+        max_pixels,
+    )
+    .map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn blur_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    sigma: f32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    blur_rgba_native(rgba, width, height, sigma, max_pixels).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn sharpen_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    sigma: f32,
+    amount: f32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    sharpen_rgba_native(rgba, width, height, sigma, amount, max_pixels)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn grayscale_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    grayscale_rgba_native(rgba, width, height, max_pixels).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn convert_icc_to_srgb(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    icc: &[u8],
+    max_pixels: u32,
+) -> Result<Vec<u8>, JsValue> {
+    convert_icc_to_srgb_native(rgba, width, height, icc, max_pixels)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image_codecs_common::DEFAULT_MAX_PIXELS;
+
+    fn image(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                out.extend_from_slice(&f(x, y));
+            }
+        }
+        out
+    }
+
+    fn px(buf: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
+        let o = (y * w + x) * 4;
+        [buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]
+    }
+
+    #[test]
+    fn crop_extracts_the_requested_rectangle() {
+        // R = x, G = y, B = 7
+        let rgba = image(8, 6, |x, y| [x as u8, y as u8, 7, 255]);
+        let out = crop_rgba_native(&rgba, 8, 6, 2, 1, 3, 4, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(out.len(), 3 * 4 * 4);
+        for y in 0..4 {
+            for x in 0..3 {
+                assert_eq!(px(&out, 3, x, y), [(x + 2) as u8, (y + 1) as u8, 7, 255]);
+            }
+        }
+        // out of bounds / zero size
+        let err = crop_rgba_native(&rgba, 8, 6, 6, 0, 3, 1, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("UNSUPPORTED_OPTION"), "{err}");
+        let err = crop_rgba_native(&rgba, 8, 6, 0, 0, 0, 1, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("INVALID_DIMENSIONS"), "{err}");
+    }
+
+    #[test]
+    fn trim_removes_a_transparent_and_a_solid_border() {
+        // 10x8 with a transparent border of 2 px and a 6x4 content box
+        let rgba = image(10, 8, |x, y| {
+            if (2..8).contains(&x) && (2..6).contains(&y) {
+                [200, 100, 50, 255]
+            } else {
+                // noisy RGB under alpha 0 still counts as transparent
+                [(x * 31) as u8, (y * 17) as u8, 9, 0]
+            }
+        });
+        let packed = trim_rgba_native(&rgba, 10, 8, 0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(u32::from_le_bytes(packed[0..4].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(packed[4..8].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(packed[8..12].try_into().unwrap()), 6);
+        assert_eq!(u32::from_le_bytes(packed[12..16].try_into().unwrap()), 4);
+        assert_eq!(packed.len(), 16 + 6 * 4 * 4);
+        assert!(packed[16..]
+            .chunks_exact(4)
+            .all(|p| p == [200, 100, 50, 255]));
+
+        // opaque solid-colour border with slight noise inside tolerance
+        let rgba = image(8, 8, |x, y| {
+            if (2..6).contains(&x) && (2..6).contains(&y) {
+                [100, 100, 100, 255]
+            } else {
+                [10 + (x % 2) as u8, 20, 30, 255]
+            }
+        });
+        let packed = trim_rgba_native(&rgba, 8, 8, 2, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(u32::from_le_bytes(packed[8..12].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(packed[12..16].try_into().unwrap()), 4);
+    }
+
+    #[test]
+    fn trim_of_a_uniform_image_is_one_pixel() {
+        let rgba = vec![9u8, 8, 7, 6].repeat(5 * 5);
+        let packed = trim_rgba_native(&rgba, 5, 5, 0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(packed.len(), 20);
+        let dims: Vec<u32> = (0..4)
+            .map(|i| u32::from_le_bytes(packed[i * 4..i * 4 + 4].try_into().unwrap()))
+            .collect();
+        assert_eq!(dims, vec![0, 0, 1, 1]);
+        assert_eq!(&packed[16..], &[9, 8, 7, 6]);
+    }
+
+    #[test]
+    fn rotate_maps_corners() {
+        let rgba = image(3, 2, |x, y| [x as u8, y as u8, 0, 255]);
+        let r90 = rotate_rgba_native(&rgba, 3, 2, 90, DEFAULT_MAX_PIXELS).unwrap();
+        // 2x3: top-left of the source ends up top-right
+        assert_eq!(r90.len(), 24);
+        assert_eq!(px(&r90, 2, 1, 0), [0, 0, 0, 255]);
+        assert_eq!(px(&r90, 2, 0, 0), [0, 1, 0, 255]);
+        let r180 = rotate_rgba_native(&rgba, 3, 2, 180, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&r180, 3, 2, 1), [0, 0, 0, 255]);
+        let r270 = rotate_rgba_native(&rgba, 3, 2, 270, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&r270, 2, 0, 2), [0, 0, 0, 255]);
+        // 4× 90° is the identity
+        let back = rotate_rgba_native(&r270, 2, 3, 90, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(back, rgba);
+        let err = rotate_rgba_native(&rgba, 3, 2, 45, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("UNSUPPORTED_OPTION"), "{err}");
+    }
+
+    #[test]
+    fn flip_mirrors_rows_and_columns() {
+        let rgba = image(2, 2, |x, y| [x as u8, y as u8, 1, 255]);
+        let h = flip_rgba_native(&rgba, 2, 2, false, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&h, 2, 0, 0), [1, 0, 1, 255]);
+        assert_eq!(px(&h, 2, 1, 1), [0, 1, 1, 255]);
+        let v = flip_rgba_native(&rgba, 2, 2, true, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&v, 2, 0, 0), [0, 1, 1, 255]);
+        assert_eq!(px(&v, 2, 1, 0), [1, 1, 1, 255]);
+        // flipping twice restores the image
+        assert_eq!(
+            flip_rgba_native(&h, 2, 2, false, DEFAULT_MAX_PIXELS).unwrap(),
+            rgba
+        );
+    }
+
+    #[test]
+    fn composite_blends_with_opacity_and_clips_offsets() {
+        let base = image(4, 4, |_, _| [0, 0, 0, 255]);
+        let red = image(2, 2, |_, _| [255, 0, 0, 255]);
+
+        // fully opaque, top-left
+        let out =
+            composite_rgba_native(&base, 4, 4, &red, 2, 2, 1, 1, 1.0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&out, 4, 1, 1), [255, 0, 0, 255]);
+        assert_eq!(px(&out, 4, 0, 0), [0, 0, 0, 255]);
+        assert_eq!(px(&out, 4, 3, 3), [0, 0, 0, 255]);
+
+        // 50% opacity over black
+        let out =
+            composite_rgba_native(&base, 4, 4, &red, 2, 2, 0, 0, 0.5, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&out, 4, 0, 0), [128, 0, 0, 255]);
+
+        // partial clip (negative offset) and fully-outside overlay
+        let out = composite_rgba_native(&base, 4, 4, &red, 2, 2, -1, -1, 1.0, DEFAULT_MAX_PIXELS)
+            .unwrap();
+        assert_eq!(px(&out, 4, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(px(&out, 4, 1, 1), [0, 0, 0, 255]);
+        let out = composite_rgba_native(&base, 4, 4, &red, 2, 2, 10, 10, 1.0, DEFAULT_MAX_PIXELS)
+            .unwrap();
+        assert_eq!(out, base);
+
+        // opacity 0 is a no-op; transparent overlay pixels are skipped
+        let transparent = image(2, 2, |_, _| [255, 255, 255, 0]);
+        let out = composite_rgba_native(
+            &base,
+            4,
+            4,
+            &transparent,
+            2,
+            2,
+            0,
+            0,
+            1.0,
+            DEFAULT_MAX_PIXELS,
+        )
+        .unwrap();
+        assert_eq!(out, base);
+    }
+
+    #[test]
+    fn composite_blends_semi_transparent_over_transparent() {
+        // 50% red over 50% blue: out_a = .5 + .5*(1-.5) ≈ 0.752 → 192;
+        // red = 255*.502/.752 ≈ 170, blue = 255*.502*.498/.752 ≈ 85
+        let base = image(1, 1, |_, _| [0, 0, 255, 128]);
+        let over = image(1, 1, |_, _| [255, 0, 0, 128]);
+        let out =
+            composite_rgba_native(&base, 1, 1, &over, 1, 1, 0, 0, 1.0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(out[0], 170);
+        assert_eq!(out[2], 85);
+        assert_eq!(out[3], 192);
+    }
+
+    #[test]
+    fn blur_keeps_flat_images_and_spreads_an_impulse() {
+        let flat = image(8, 8, |_, _| [100, 150, 200, 255]);
+        let out = blur_rgba_native(&flat, 8, 8, 2.0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(out, flat, "a flat image must be unchanged by blur");
+
+        let mut impulse = vec![0u8; 9 * 9 * 4];
+        impulse.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        let c = (4 * 9 + 4) * 4;
+        impulse[c..c + 4].copy_from_slice(&[255, 255, 255, 255]);
+        let out = blur_rgba_native(&impulse, 9, 9, 1.5, DEFAULT_MAX_PIXELS).unwrap();
+        // centre lost energy, neighbours gained it, symmetry preserved
+        assert!(out[c] < 255);
+        let left = px(&out, 9, 3, 4)[0];
+        let right = px(&out, 9, 5, 4)[0];
+        let up = px(&out, 9, 4, 3)[0];
+        assert_eq!(left, right, "horizontal symmetry");
+        assert_eq!(up, px(&out, 9, 4, 5)[0], "vertical symmetry");
+        assert!(left > 8, "blur spreads the impulse (got {left})");
+        // sigma 0 returns an exact copy
+        assert_eq!(
+            blur_rgba_native(&impulse, 9, 9, 0.0, DEFAULT_MAX_PIXELS).unwrap(),
+            impulse
+        );
+    }
+
+    #[test]
+    fn blur_does_not_bleed_colour_from_transparent_pixels() {
+        // left half transparent with bright red RGB, right half opaque black
+        let rgba = image(8, 4, |x, _| {
+            if x < 4 {
+                [255, 0, 0, 0]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        let out = blur_rgba_native(&rgba, 8, 4, 2.0, DEFAULT_MAX_PIXELS).unwrap();
+        // premultiplied blur: the transparent side stays black, not red
+        for x in 0..8 {
+            let p = px(&out, 8, x, 0);
+            assert!(p[0] <= 2, "red bled into column {x}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn sharpen_increases_edge_contrast_and_keeps_flat_images() {
+        let flat = image(8, 8, |_, _| [90, 90, 90, 255]);
+        assert_eq!(
+            sharpen_rgba_native(&flat, 8, 8, 1.0, 1.0, DEFAULT_MAX_PIXELS).unwrap(),
+            flat
+        );
+
+        // left 40 / right 200 step
+        let step = image(10, 4, |x, _| {
+            let v = if x < 5 { 40 } else { 200 };
+            [v, v, v, 255]
+        });
+        let out = sharpen_rgba_native(&step, 10, 4, 1.0, 1.5, DEFAULT_MAX_PIXELS).unwrap();
+        assert!(
+            out[(0 * 10 + 4) * 4] < 40,
+            "dark side of the edge gets darker"
+        );
+        assert!(
+            out[(0 * 10 + 5) * 4] > 200,
+            "light side of the edge gets brighter"
+        );
+        // far from the edge the values are untouched
+        assert_eq!(px(&out, 10, 0, 0)[0], 40);
+        assert_eq!(px(&out, 10, 9, 0)[0], 200);
+        // amount 0 = copy
+        assert_eq!(
+            sharpen_rgba_native(&step, 10, 4, 1.0, 0.0, DEFAULT_MAX_PIXELS).unwrap(),
+            step
+        );
+    }
+
+    #[test]
+    fn grayscale_uses_rec709_luma_and_keeps_alpha() {
+        let rgba = make_rgb([
+            [255, 0, 0, 255],
+            [0, 255, 0, 128],
+            [0, 0, 255, 64],
+            [255, 255, 255, 255],
+        ]);
+        let out = grayscale_rgba_native(&rgba, 4, 1, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(px(&out, 4, 0, 0), [54, 54, 54, 255]); // 0.2126 * 255 = 54.2
+        assert_eq!(px(&out, 4, 1, 0), [182, 182, 182, 128]); // 0.7152 * 255 = 182.4
+        assert_eq!(px(&out, 4, 2, 0), [18, 18, 18, 64]); // 0.0722 * 255 = 18.4
+        assert_eq!(px(&out, 4, 3, 0), [255, 255, 255, 255]);
+    }
+
+    fn make_rgb(pixels: [[u8; 4]; 4]) -> Vec<u8> {
+        pixels.into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn icc_srgb_profile_roundtrips_and_invalid_profiles_fail() {
+        let srgb = ColorProfile::new_srgb()
+            .encode()
+            .expect("encode sRGB profile");
+        let rgba = image(4, 4, |x, y| [(x * 60) as u8, (y * 60) as u8, 128, 200]);
+        let out = convert_icc_to_srgb_native(&rgba, 4, 4, &srgb, DEFAULT_MAX_PIXELS).unwrap();
+        for (i, (a, b)) in rgba.chunks_exact(4).zip(out.chunks_exact(4)).enumerate() {
+            // sRGB → sRGB should be (near) identity; allow ±1 rounding
+            for c in 0..3 {
+                assert!(
+                    a[c].abs_diff(b[c]) <= 1,
+                    "pixel {i} channel {c}: {} -> {}",
+                    a[c],
+                    b[c]
+                );
+            }
+            assert_eq!(a[3], b[3], "alpha must pass through untouched");
+        }
+        let err =
+            convert_icc_to_srgb_native(&rgba, 4, 4, b"not an icc profile", DEFAULT_MAX_PIXELS)
+                .unwrap_err();
+        assert!(err.starts_with("DECODE_FAILED"), "{err}");
+        let err = convert_icc_to_srgb_native(&rgba, 4, 4, &[], DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("UNSUPPORTED_OPTION"), "{err}");
+    }
+
+    #[test]
+    fn ops_are_deterministic() {
+        let rgba = image(24, 16, |x, y| {
+            [
+                ((x * 11) % 256) as u8,
+                ((y * 13) % 256) as u8,
+                ((x + y) * 7 % 256) as u8,
+                (x % 2 * 255) as u8,
+            ]
+        });
+        let a = blur_rgba_native(&rgba, 24, 16, 3.0, DEFAULT_MAX_PIXELS).unwrap();
+        let b = blur_rgba_native(&rgba, 24, 16, 3.0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(a, b);
+        let a = sharpen_rgba_native(&rgba, 24, 16, 2.0, 1.0, DEFAULT_MAX_PIXELS).unwrap();
+        let b = sharpen_rgba_native(&rgba, 24, 16, 2.0, 1.0, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(a, b);
+        let a = composite_rgba_native(&rgba, 24, 16, &rgba, 24, 16, 3, -2, 0.7, DEFAULT_MAX_PIXELS)
+            .unwrap();
+        let b = composite_rgba_native(&rgba, 24, 16, &rgba, 24, 16, 3, -2, 0.7, DEFAULT_MAX_PIXELS)
+            .unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn rejects_bad_buffers_dimensions_and_guards() {
+        let rgba = image(8, 8, |_, _| [1, 2, 3, 255]);
+        // short buffer
+        let err = blur_rgba_native(&rgba[..100], 8, 8, 1.0, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("BUFFER_LENGTH_MISMATCH"), "{err}");
+        let err = crop_rgba_native(&rgba, 8, 8, 0, 0, 4, 4, 32).unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+        let err = grayscale_rgba_native(&[], 0, 8, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("INVALID_DIMENSIONS"), "{err}");
+        // u32::MAX dimensions must not overflow
+        let err = grayscale_rgba_native(&[], u32::MAX, u32::MAX, DEFAULT_MAX_PIXELS).unwrap_err();
+        assert!(err.starts_with("TOO_MANY_PIXELS"), "{err}");
+        // overlay buffer validated as well
+        let err = composite_rgba_native(
+            &rgba,
+            8,
+            8,
+            &rgba[..10],
+            8,
+            8,
+            0,
+            0,
+            1.0,
+            DEFAULT_MAX_PIXELS,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("BUFFER_LENGTH_MISMATCH"), "{err}");
+        // huge sigma is clamped, not a denial of service
+        let out = blur_rgba_native(&rgba, 8, 8, f32::INFINITY, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(out.len(), rgba.len());
+        let out = blur_rgba_native(&rgba, 8, 8, 1e9, DEFAULT_MAX_PIXELS).unwrap();
+        assert_eq!(out.len(), rgba.len());
+    }
+}

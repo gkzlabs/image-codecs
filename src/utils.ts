@@ -24,6 +24,7 @@ const ERROR_CODES = new Set<CodecErrorCode>([
   'UNSUPPORTED_OPTION',
   'INVALID_OPTION',
   'ENCODE_FAILED',
+  'DECODE_FAILED',
   'WASM_LOAD_FAILED',
 ]);
 
@@ -129,6 +130,14 @@ export function clampInt(value: number, min: number, max: number, name: string):
     throw new CodecError('INVALID_OPTION', `${name} must be a finite number, got ${String(value)}`);
   }
   return Math.min(Math.max(Math.round(value), min), max);
+}
+
+/** Clamp a finite float option to `min..=max`; non-numbers throw `INVALID_OPTION`. */
+export function clampFloat(value: number, min: number, max: number, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new CodecError('INVALID_OPTION', `${name} must be a finite number, got ${String(value)}`);
+  }
+  return Math.min(Math.max(value, min), max);
 }
 
 /** Map a WASM/glue failure to a typed `CodecError`. */

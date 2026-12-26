@@ -7,15 +7,17 @@ members = [
   "crates/jpeg",
   "crates/resize",
   "crates/quantize",
+  "crates/ops",
+  "crates/svg",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/gkzlabs/image-codecs"
 authors = ["GKzLabs"]
-rust-version = "1.88"
+rust-version = "1.89"
 
 # Dependency versions are declared per member crate (explicit, no `workspace = true`)
 # so `cargo deny check bans` can enforce no wildcard dependencies.

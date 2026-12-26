@@ -6,9 +6,11 @@
 [![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
 [![wasm: SIMD128](https://img.shields.io/badge/wasm-simd128-blue.svg)](#size-budget-brotli-q11-per-wasm)
 
-Pure Rust → WebAssembly SIMD128 image codecs (**AVIF**, **PNG**, **JPEG**, **lossy PNG palette**), a
-high-quality resizer (**Lanczos3**, **Mitchell**, **Bilinear** + linear light) and a lazy
-**pipeline** API. Zero runtime dependencies, MIT licensed, subpath exports, CSP-safe.
+Pure Rust → WebAssembly SIMD128 image codecs (**AVIF**, **PNG**, **JPEG**, **lossy PNG palette**),
+a high-quality resizer (**Lanczos3**, **Mitchell**, **Bilinear** + linear light), pixel **ops**
+(crop, auto-trim, rotate, flip, composite/watermark, blur, sharpen, grayscale, ICC → sRGB), an
+**SVG rasterizer** and a lazy **pipeline** API. Zero runtime dependencies, MIT licensed, subpath
+exports, CSP-safe.
 
 ```ts
 import { encodeAvif } from '@gkzlabs/image-codecs/avif';
@@ -16,11 +18,11 @@ import { encodeAvif } from '@gkzlabs/image-codecs/avif';
 const avif = await encodeAvif(ctx.getImageData(0, 0, w, h), { quality: 50, speed: 8 });
 ```
 
-Lossy PNG (TinyPNG-style palette) and the sharp-style pipeline, in one line each:
+Lossy PNG (TinyPNG-style palette), the sharp-style pipeline and SVG input, in one line each:
 
 ```ts
 import { encodePng } from '@gkzlabs/image-codecs/png';
-import { fromRgba } from '@gkzlabs/image-codecs/pipeline';
+import { fromRgba, fromSvg } from '@gkzlabs/image-codecs/pipeline';
 
 const tiny = await encodePng(ctx.getImageData(0, 0, w, h), { colors: 256 }); // indexed 8-bit PNG
 
@@ -28,6 +30,11 @@ const out = await fromRgba(imageData)
   .resize({ width: 1280 })
   .quantize({ colors: 256 })
   .encode('png');
+
+const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain' })   // SVG → RGBA
+  .composite(watermark, { gravity: 'bottom-right', opacity: 0.7 })
+  .sharpen({ sigma: 1, amount: 0.8 })
+  .encode('avif', { quality: 55, speed: 8 });
 ```
 
 ## Why
@@ -38,7 +45,9 @@ const out = await fromRgba(imageData)
 - **0 runtime dependencies** — the WASM is bundled in the package (the one vendored crate, exoquant, is compiled into `/quantize`).
 - **Runs everywhere** — Browser, Web Worker, Node ≥ 18, Deno, Bun, Cloudflare Workers.
 - **Lossy PNG in one call** — `encodePng(img, { colors })` quantizes (exoquant K-Means, 4-channel so alpha is kept) and writes an indexed PNG (color type 3, 1/2/4/8-bit, `PLTE` + `tRNS`); **deterministic** — same pixels, same bytes.
-- **Pipeline** — `fromRgba(img).resize().quantize().encode()` keeps one decoded buffer between steps (no intermediate encode/decode); the module itself contains **no WASM** and imports codecs only when a step runs.
+- **Pipeline** — `fromRgba(img).resize().quantize().encode()` (or `fromSvg(svg)…`) keeps one decoded buffer between steps (no intermediate encode/decode); the module itself contains **no WASM** and imports codecs only when a step runs.
+- **Pixel ops in Rust** — `crop`, `trim` (auto-trim transparent/uniform border), `rotate` 90/180/270, `flip`, `composite` (source-over, gravity + opacity), `blur` (separable Gaussian on premultiplied alpha), `sharpen` (unsharp mask), `grayscale` (Rec. 709), and `convertIccToSrgb` (moxcms) — all deterministic, all behind `maxPixels`.
+- **SVG rasterizer** — `rasterizeSvg()` (resvg 0.51 + usvg + tiny-skia, pure Rust): `fitTo: 'contain' | 'stretch' | 'cover' | 'original'`, optional `background`, `maxPixels` guard; paths, shapes, gradients, patterns, clips, masks and filters (text and embedded raster images are not compiled in).
 - **`maxPixels` guard in Rust** (default 50 000 000) — checked before pixel data is copied into WASM memory.
 - **Provenance-published** — CI builds the WASM, runs every gate, and `npm publish --provenance` runs on GitHub Actions.
 
@@ -52,13 +61,15 @@ const out = await fromRgba(imageData)
 | Lossy PNG (8-bit palette) | ✗ | ✗ (`@jsquash/png` is lossless only) | ✅ exoquant K-Means + indexed PNG (1/2/4/8-bit, `PLTE`/`tRNS`, alpha-aware) |
 | Resize | browser-dependent `drawImage` | ✅ prebuilt WASM | ✅ Lanczos3 / Mitchell / Bilinear + linear light, SIMD128 |
 | Chained transforms (resize → quantize → encode) | manual canvas passes | manual jsquash calls | ✅ `fromRgba().pipe().encode()` on one RGBA buffer |
+| Ops (crop / trim / rotate / composite / blur / sharpen / grayscale / ICC) | canvas `drawImage` + CSS filters (different per browser) | ✗ | ✅ pure Rust, deterministic, `maxPixels`-guarded |
+| SVG → raster | browser `<img src="…svg">` / `drawImage` (rasterizes at element size, no control) | ✗ | ✅ resvg 0.51 (pure Rust), `fitTo` modes + background, `maxPixels` guard |
 | Same output on every browser | ✗ (OS/browser encoders differ) | ✅ | ✅ |
 | Runtime npm dependencies | 0 | `@jsquash/avif` → `wasm-feature-detect`; others 0 | 0 |
 | Implementation | browser native | C/C++ via Emscripten | pure Rust + wasm-bindgen |
 | License | browser | Apache-2.0 | MIT |
 | Subpath tree-shaking | — | ✅ per format | ✅ per format |
-| WASM size (brotli) | — | packed binary per codec (see npm) | 18–267 kB per codec (table below) |
-| npm unpacked size (avif + png + jpeg + resize) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **1.5 MB** (avif + png + jpeg + resize + quantize + pipeline, 541 kB tarball) |
+| WASM size (brotli) | — | packed binary per codec (see npm) | 18–248 kB per codec (table below) |
+| npm unpacked size (all subpaths) | — | 9.4 MB (`@jsquash/avif` 8.36 MB, png 0.22, jpeg 0.53, resize 0.25 — npm registry, Dec 2026) | **2.6 MB** (avif + png + jpeg + resize + quantize + ops + svg + pipeline, 993 kB tarball) |
 
 Numbers for the other libraries come from the npm registry (`dist.unpackedSize`, Dec 2026) — they
 change over time; ours are reproduced by `npm run check:size`.
@@ -67,16 +78,17 @@ change over time; ours are reproduced by `npm run check:size`.
 
 | Subpath     | WASM (raw) | WASM (brotli) | Budget | Status |
 | ----------- | ---------: | ------------: | -----: | ------ |
-| `/avif`     |   957.0 kB |      267.1 kB | 650 kB | ok     |
-| `/png`      |   154.7 kB |       67.4 kB | 140 kB | ok     |
-| `/jpeg`     |    46.8 kB |       18.3 kB |  95 kB | ok     |
-| `/resize`   |    68.7 kB |       25.1 kB | 110 kB | ok     |
-| `/quantize` |    78.1 kB |       26.8 kB |  65 kB | ok     |
+| `/avif`     |   957.0 kB |      267.6 kB | 650 kB | ok     |
+| `/png`      |   154.5 kB |       67.3 kB | 140 kB | ok     |
+| `/jpeg`     |    46.7 kB |       18.2 kB |  95 kB | ok     |
+| `/resize`   |    68.5 kB |       25.0 kB | 110 kB | ok     |
+| `/quantize` |    78.0 kB |       26.8 kB |  65 kB | ok     |
+| `/ops`      |   266.4 kB |      104.6 kB | 170 kB | ok     |
+| `/svg`      |   753.6 kB |      248.3 kB | 460 kB | ok     |
 
-Measured on the GitHub Actions `ubuntu-latest` runner by `npm run check:size` after
-`wasm-opt -Oz` (Rust stable, `opt-level="z"` + LTO + `panic="abort"`); a CI step fails on overrun.
-Budgets live in `scripts/check-size.mjs`. `/pipeline` ships **no WASM** at all (pure TypeScript,
-~8 kB unminified).
+Measured locally with `npm run check:size` after `wasm-opt -Oz` (Rust stable, `opt-level="z"` + LTO
++ `panic="abort"`); CI re-measures on `ubuntu-latest` and fails on overrun. Budgets live in
+`scripts/check-size.mjs`. `/pipeline` ships **no WASM** at all (pure TypeScript, ~10 kB unminified).
 
 ## Install
 
@@ -151,6 +163,69 @@ and omitted when the palette is fully opaque. Images that already use ≤ `color
 values are mapped **losslessly** (no K-Means, byte-identical pixels); quantization is
 **deterministic** — same input, same bytes, every run.
 
+### Pixel ops — `/ops` (crop, trim, rotate, flip, composite, blur, sharpen, grayscale, ICC)
+
+```ts
+import {
+  cropRgba, trimRgba, rotateRgba, flipRgba, compositeRgba,
+  blurRgba, sharpenRgba, grayscaleRgba, convertIccToSrgb,
+} from '@gkzlabs/image-codecs/ops';
+
+const cropped = await cropRgba(imageData, { x: 100, y: 0, width: 800, height: 600 });
+const trimmed = await trimRgba(imageData, { tolerance: 4 });      // { rgba, width, height, x, y }
+const upright = await rotateRgba(imageData, { degrees: 90 });     // 90 | 180 | 270 clockwise
+const mirrored = await flipRgba(imageData, { axis: 'horizontal' }); // or 'vertical'
+const marked = await compositeRgba(imageData, watermark, { gravity: 'bottom-right', x: -16, y: -16, opacity: 0.8 });
+const soft = await blurRgba(imageData, { sigma: 4 });             // 0..=64 clamped
+const crisp = await sharpenRgba(imageData, { sigma: 1, amount: 1 });
+const mono = await grayscaleRgba(imageData);                      // Rec. 709 luma
+const srgb = await convertIccToSrgb(imageData, iccProfileBytes);  // moxcms, RGBA profile → sRGB
+```
+
+| Operation | Behaviour | Validation |
+| --- | --- | --- |
+| `cropRgba(image, { x, y, width, height })` | Copies an exact integer rectangle | rectangle must be inside the image, `width/height ≥ 1` (`INVALID_OPTION`) |
+| `trimRgba(image, { tolerance = 0 })` | Removes the border matching the top-left pixel; fully transparent pixels always match; returns `{ rgba, width, height, x, y }`; a uniform image trims to 1×1 | `tolerance` 0..=255 |
+| `rotateRgba(image, { degrees })` | 90 / 180 / 270° clockwise; 90 and 270 swap width/height | other degrees → `INVALID_OPTION` |
+| `flipRgba(image, { axis = 'horizontal' })` | Mirror horizontally or vertically | bad axis → `INVALID_OPTION` |
+| `compositeRgba(base, overlay, { gravity, x, y, opacity = 1 })` | Source-over in straight RGBA: `out = sa·src + (1−sa)·dst`, rounded per channel; `gravity` anchors the overlay (9 positions), `x`/`y` are offsets from the anchor (or the absolute top-left without gravity); overlay pixels outside are clipped | `opacity` 0..=1 clamped; both images guarded |
+| `blurRgba(image, { sigma })` | Separable Gaussian on premultiplied alpha (transparent pixels never bleed colour), edge-clamped | `sigma` 0..=64 clamped, `0` = copy |
+| `sharpenRgba(image, { sigma = 1, amount = 1 })` | Unsharp mask `orig + amount·(orig − blur)` on premultiplied channels, alpha unchanged | `sigma` 0.1..=10, `amount` 0..=10 |
+| `grayscaleRgba(image)` | `0.2126 R + 0.7152 G + 0.0722 B`, alpha preserved | `maxPixels` |
+| `convertIccToSrgb(image, icc)` | 8-bit RGBA ICC profile → sRGB via moxcms; alpha passes through untouched | profile 1 byte .. 4 MiB (`INVALID_OPTION`), unparsable → `DECODE_FAILED`, untransformable → `UNSUPPORTED_OPTION` |
+
+Every function returns `{ rgba, width, height }` (except `trimRgba`, which adds `x`/`y`), validates
+its options in JS and again in Rust, and reports failures as `CodecError`. Memory: `blur` keeps a
+premultiplied f32 buffer (16 bytes/pixel) plus one temp of the same size; `composite` copies the
+base (4 bytes/pixel). `opsCodec('blur', { sigma: 4 })` returns a `WorkerCodecDescriptor` for any
+operation (`crop`, `trim`, `rotate`, `flip`, `composite`, `blur`, `sharpen`, `grayscale`, `icc`).
+
+### SVG → RGBA — `/svg`
+
+```ts
+import { rasterizeSvg, svgCodec } from '@gkzlabs/image-codecs/svg';
+
+const { rgba, width, height } = await rasterizeSvg(svgMarkup, {
+  width: 640, height: 360, fitTo: 'contain', background: [255, 255, 255, 255],
+});
+const fromBytes = await rasterizeSvg(new TextEncoder().encode(svgMarkup), { width: 128 });
+```
+
+| Option | Default | Notes |
+| --- | ---: | --- |
+| `width`, `height` | `0` (unspecified) | Requested canvas; `0`/omitted is derived from the SVG aspect ratio |
+| `fitTo` | `'contain'` when a size is given, else `'original'` | `'original'` = intrinsic size; `'contain'` = scale to fit inside the box, centred (letterboxed); `'stretch'` = exact `width × height`; `'cover'` = scale to cover, centred, cropped |
+| `background` | `null` (transparent) | `[r, g, b, a]` painted under the SVG |
+| `maxPixels` | 50 000 000 | Checked on the **output** canvas before the pixmap is allocated |
+
+Supported SVG: paths, basic shapes, gradients, patterns, clip paths, masks and filters (resvg 0.51
+with `default-features = false`). **Not** rendered: text (no font database is compiled in) and
+embedded raster images (`<image href="data:…">`), plus gzip-compressed `.svgz` input. Invalid
+markup → `DECODE_FAILED`; an SVG without a usable size → `DECODE_FAILED`; oversized canvas →
+`TOO_MANY_PIXELS`. Pixels come out straight (non-premultiplied) RGBA8. `svgCodec({ width, height,
+fitTo, background })` returns the `WorkerCodecDescriptor` (`rasterize_svg` returns `u32 LE width |
+u32 LE height | RGBA`).
+
 ### Pipeline — `fromRgba(image).pipe(step).encode(encoder)`
 
 `@gkzlabs/image-codecs/pipeline` is pure TypeScript with **no WASM of its own**. It queues steps,
@@ -176,6 +251,14 @@ const out2 = await fromRgba(imageData)
 
 const rgba = await fromRgba(imageData).resize({ width: 640 }).toRgba();     // Uint8RgbaImage
 const q = await fromRgba(imageData).resize({ width: 640 }).toIndexed();     // QuantizedImage
+
+// SVG source + /ops steps: every step runs on the same decoded buffer
+import { fromSvg } from '@gkzlabs/image-codecs/pipeline';
+const logo = await fromSvg(svgMarkup, { width: 640, fitTo: 'contain', background: [255, 255, 255, 255] })
+  .resize({ width: 320 })                                           // /resize
+  .composite(watermark, { gravity: 'bottom-right', x: -8, y: -8, opacity: 0.8 }) // /ops
+  .sharpen({ sigma: 1, amount: 0.8 })                               // /ops
+  .encode('avif', { quality: 55, speed: 8 });
 ```
 
 | `encode(target, options?)` target | Behaviour |
@@ -186,9 +269,18 @@ const q = await fromRgba(imageData).resize({ width: 640 }).toIndexed();     // Q
 | `createPngEncoder()` / `createJpegEncoder()` / any `{ format, encode }` | Calls the encoder's own `encode()`; a `png` encoder receives the indexed image directly. |
 
 Steps run in the order added. A `resize` after `quantize` expands the palette to RGBA
-automatically. Each terminal call (`encode`, `toRgba`, `toIndexed`) runs the steps once; the
+automatically. Every terminal call (`encode`, `toRgba`, `toIndexed`) runs the steps once; the
 pipeline object is reusable. `steps` exposes the queued steps for introspection, and bad input
 (unknown op, non-object options) throws `CodecError` `INVALID_OPTION`.
+
+v0.3.0 adds `fromSvg(svg, options)` as a lazy source and the `/ops` steps — `crop(options)`,
+`trim(options?)`, `rotate({ degrees })`, `flip({ axis }?)`, `composite(overlay, options?)`,
+`blur({ sigma })`, `sharpen({ sigma?, amount? })`, `grayscale(options?)`,
+`convertIcc(icc, options?)` — usable as methods, through `pipe('crop', options)` / `pipe('blur', …)`
+or as step objects `{ op, options }`. Ops steps need RGBA, so after `quantize` the palette is
+expanded first; a later `quantize` re-quantizes. `trim`'s offset (`x`/`y`) is dropped by the
+pipeline (the image simply shrinks). `blur` requires `sigma`; `trim`/`flip`/`sharpen`/`grayscale`
+accept omitted options.
 
 ### 2. Web Worker: share one `WebAssembly.Module`
 
@@ -322,14 +414,18 @@ pipeline when encoding a quantized image as JPEG/AVIF) and `unpackQuantized(pack
 `QUANTIZE_DEFAULTS`, `QUANTIZE_DITHER_IDS` (`none: 0, ordered: 1, 'floyd-steinberg': 2`),
 `QUANTIZE_SIGNATURE` are exported for descriptor-style callers.
 
-### `fromRgba(image)` — pipeline API
+### `fromRgba(image)` / `fromSvg(svg, options)` — pipeline API
 
 See [Pipeline](#pipeline--fromrgbaimagepipestepencodeencoder) in the quick start. Type surface:
-`Pipeline` with `resize()`, `quantize()`, `pipe(step | op, options?)`, `toRgba()`, `toIndexed()`,
-`encode(target?, options?)`, `steps`; `PipelineStep` = `{ op: 'resize' | 'quantize', options }` or
-`(image) => image | Promise<image>`; `PipelineEncodeTarget` = `'png' | 'jpeg' | 'avif'` |
-`CodecEncoder` | `WorkerCodecDescriptor`. `src/pipeline.ts` has no static imports of codec modules
-(checked by a unit test) and is fully tree-shakeable.
+`Pipeline` with `resize()`, `quantize()`, `crop()`, `trim()`, `rotate()`, `flip()`,
+`composite()`, `blur()`, `sharpen()`, `grayscale()`, `convertIcc()`, `pipe(step | op, options?)`,
+`toRgba()`, `toIndexed()`, `encode(target?, options?)`, `steps`; `PipelineStep` =
+`{ op: 'resize' | 'quantize' | 'crop' | 'trim' | 'rotate' | 'flip' | 'composite' | 'blur' |
+'sharpen' | 'grayscale' | 'icc', options }` or `(image) => image | Promise<image>`;
+`PipelineEncodeTarget` = `'png' | 'jpeg' | 'avif'` | `CodecEncoder` | `WorkerCodecDescriptor`.
+`src/pipeline.ts` has no static imports of codec modules (checked by a unit test: every import of
+`resize`/`quantize`/`png`/`jpeg`/`avif`/`ops`/`svg` is an `await import()` inside a step) and is
+fully tree-shakeable.
 
 ### `encodeJpeg(image, options?) → Promise<Uint8Array>`
 
@@ -407,6 +503,20 @@ Signatures:
 | `jpegCodec()` | `encode_jpeg` | `rgba, width, height, quality, progressive, chroma444, maxPixels` |
 | `lanczos3Codec()` | `resize_rgba` | `rgba, srcWidth, srcHeight, dstWidth, dstHeight, filter, linearLight, maxPixels` |
 | `quantizeCodec()` | `quantize_rgba` | `rgba, width, height, maxColors, dither, maxPixels` |
+| `opsCodec('blur', { sigma })` | `blur_rgba` | `rgba, width, height, sigma, maxPixels` |
+| `opsCodec('sharpen', { sigma, amount })` | `sharpen_rgba` | `rgba, width, height, sigma, amount, maxPixels` |
+| `opsCodec('crop', …)` | `crop_rgba` | `rgba, width, height, x, y, outWidth, outHeight, maxPixels` |
+| `opsCodec('trim', { tolerance })` | `trim_rgba` | `rgba, width, height, tolerance, maxPixels` |
+| `opsCodec('rotate', { degrees })` | `rotate_rgba` | `rgba, width, height, degrees, maxPixels` |
+| `opsCodec('flip', { axis })` | `flip_rgba` | `rgba, width, height, vertical, maxPixels` |
+| `opsCodec('composite', { x, y, opacity })` | `composite_rgba` | `base, baseWidth, baseHeight, overlay, overlayWidth, overlayHeight, x, y, opacity, maxPixels` |
+| `opsCodec('grayscale')` | `grayscale_rgba` | `rgba, width, height, maxPixels` |
+| `opsCodec('icc')` | `convert_icc_to_srgb` | `rgba, width, height, icc, maxPixels` |
+| `svgCodec({ width, height, fit, background })` | `rasterize_svg` | `svg, width, height, fit, background, maxPixels` |
+
+Ops descriptors use `format: 'rgba'`, `mimeType: null`; `trim_rgba` returns `u32 LE x, y, w, h |
+pixels`, `svgCodec` uses `format: 'svg'`, `mimeType: 'image/svg+xml'` and `rasterize_svg` returns
+`u32 LE width | u32 LE height | pixels`.
 
 Resize `filter` ids: `0` Lanczos3, `1` Mitchell, `2` Bilinear. Geometry options are per-job;
 `lanczos3Codec({ filter, linearLight, maxPixels })` sets the non-geometry defaults.
@@ -429,11 +539,16 @@ Every failure is a `CodecError` (`instanceof Error`) with a stable `code`:
 | `UNSUPPORTED_OPTION` | value not supported by the codec (e.g. unknown filter id, JPEG dimension > 65535) |
 | `INVALID_OPTION` | bad JS option (non-finite number, unknown filter name, resize without width/height, missing image object) |
 | `ENCODE_FAILED` | the underlying encoder returned an error |
+| `DECODE_FAILED` | input could not be decoded — malformed SVG, an SVG without a usable size, or an unparsable ICC profile |
 | `WASM_LOAD_FAILED` | glue import / WASM fetch or instantiation failed |
 
 Indexed PNG input errors use the same codes: wrong `indices` / `palette` length →
 `BUFFER_LENGTH_MISMATCH`; empty palette, more than 256 entries or an out-of-range index →
-`UNSUPPORTED_OPTION`. Pipeline errors are `CodecError` too (`INVALID_OPTION` for unknown steps or
+`UNSUPPORTED_OPTION`. Ops: out-of-bounds crop / bad degrees / bad gravity / bad opacity or
+sigma → `INVALID_OPTION`; `trim_rgba`'s over-long input → `TOO_MANY_PIXELS` / length checks like
+the codecs. SVG: bad or empty markup → `DECODE_FAILED`/`INVALID_OPTION`, bad `fitTo` or
+`background` → `INVALID_OPTION`, bad `width`/`height` → `INVALID_DIMENSIONS`, oversized output →
+`TOO_MANY_PIXELS`. Pipeline errors are `CodecError` too (`INVALID_OPTION` for unknown steps or
 bad step results, plus whatever the failing step throws).
 
 ## Benchmarks
@@ -444,30 +559,38 @@ texture and a flat card. Full table + machine details:
 
 | Image | Operation | Median | Output |
 | --- | --- | ---: | ---: |
-| 1280×720 | `encodeAvif` q50 speed 6 | 3829 ms | 76.7 kB |
-| 1280×720 | `encodeAvif` q50 speed 10 | 1582 ms | 86.9 kB |
+| 1280×720 | `encodeAvif` q50 speed 6 | 3819 ms | 76.7 kB |
+| 1280×720 | `encodeAvif` q50 speed 10 | 1580 ms | 86.9 kB |
 | 1280×720 | `encodePng` level 1 (miniz) | 218 ms | 1693.9 kB |
-| 1280×720 | `encodePng` level 2 (zopfli) | 5558 ms | 1590.9 kB |
-| 1280×720 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 2545 ms | 901.0 kB palette+indices |
+| 1280×720 | `encodePng` level 2 (zopfli) | 5521 ms | 1590.9 kB |
+| 1280×720 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 2513 ms | 901.0 kB palette+indices |
 | 1280×720 | `encodePngIndexed` q256 level 1 | 78 ms | 627.1 kB |
-| 1280×720 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 2612 ms | 627.1 kB |
+| 1280×720 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 2591 ms | 627.1 kB |
+| 1280×720 | `blurRgba` sigma 4 | 194 ms | 3.52 MB rgba |
+| 1280×720 | `sharpenRgba` sigma 1 amount 1 | 87 ms | 3.52 MB rgba |
+| 1280×720 | `rasterizeSvg` (gradient + circle, original size) | 37 ms | 3.52 MB rgba |
 | 1280×720 | `encodeJpeg` q75 4:4:4 progressive | 20.7 ms | 199.8 kB |
 | 1280×720 | `encodeJpeg` q75 4:2:0 progressive | 14.9 ms | 185.1 kB |
 | 1280×720 | `resizeRgba` Lanczos3 → 640×360 | 9.4 ms | — |
-| 1280×720 | `resizeRgba` Lanczos3 linear light | 86.2 ms | — |
-| 1920×1080 | `encodeAvif` q50 speed 6 | 9033 ms | 174.2 kB |
-| 1920×1080 | `encodeJpeg` q75 4:4:4 progressive | 46.6 ms | 445.4 kB |
-| 1920×1080 | `encodePng` level 1 | 503 ms | 3742.2 kB |
-| 1920×1080 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 4844 ms | 2026.0 kB palette+indices |
-| 1920×1080 | `encodePngIndexed` q256 level 1 | 183 ms | 1400.0 kB |
-| 1920×1080 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 5029 ms | 1400.0 kB |
+| 1280×720 | `resizeRgba` Lanczos3 linear light | 86.0 ms | — |
+| 1920×1080 | `encodeAvif` q50 speed 6 | 8989 ms | 174.2 kB |
+| 1920×1080 | `encodeJpeg` q75 4:4:4 progressive | 47.5 ms | 445.4 kB |
+| 1920×1080 | `encodePng` level 1 | 499 ms | 3742.2 kB |
+| 1920×1080 | `quantizeRgba` 256 colours (Floyd–Steinberg) | 4824 ms | 2026.0 kB palette+indices |
+| 1920×1080 | `encodePngIndexed` q256 level 1 | 184 ms | 1400.0 kB |
+| 1920×1080 | `encodePng` `{ colors: 256 }` level 1 (end-to-end) | 4999 ms | 1400.0 kB |
+| 1920×1080 | `blurRgba` sigma 4 | 428 ms | 7.91 MB rgba |
+| 1920×1080 | `sharpenRgba` sigma 1 amount 1 | 192 ms | 7.91 MB rgba |
+| 1920×1080 | `rasterizeSvg` (gradient + circle, original size) | 82 ms | 7.91 MB rgba |
 | 1920×1080 | `resizeRgba` Lanczos3 → 960×540 | 21.1 ms | — |
 
 Practical notes: AVIF is the slow codec (speed 10 ≈ 2.3× faster than speed 6 for ~13% larger
 output); PNG default (`level: 1`) is ~25× faster than zopfli `level: 2` for ~5% larger output;
 lossy PNG at 1080p is **1.4 MB vs 3.7 MB** lossless (0.37×) but `quantize` owns ~96% of that time
-(4.8 s of 5.0 s — run it in a Worker; `encodePngIndexed` itself is 183 ms);
-linear-light resize is ~9× slower than the SIMD sRGB path.
+(4.8 s of 5.0 s — run it in a Worker; `encodePngIndexed` itself is 184 ms);
+`blur` σ4 is ~194 ms at 720p (radius 12, premultiplied f32, separable) and `sharpen` σ1 ~87 ms;
+`rasterizeSvg` at 1080p is 82 ms including parsing on every call — cache the pixels if you rasterize
+the same SVG repeatedly; linear-light resize is ~9× slower than the SIMD sRGB path.
 
 ## CSP and bundlers
 
@@ -506,6 +629,11 @@ Palette mode (`encodePng(img, { colors })`) and the pipeline's `quantize` step l
 module on first use: `dist/wasm/quantize/quantize.js` + `quantize_bg.wasm` (~27 kB brotli). It is a
 dynamic `import()`, so plain imports of `/png` do not fetch it until you actually pass `colors`.
 
+The `/ops` module (`dist/wasm/ops/ops.js` + `ops_bg.wasm`, ~105 kB brotli) is imported on the first
+op call or pipeline ops step, and `/svg` (`dist/wasm/svg/svg.js` + `svg_bg.wasm`, ~250 kB brotli) on
+the first `rasterizeSvg()` / `fromSvg()` terminal call — all dynamic `import()`, nothing is fetched
+statically. The SVG module does **not** fetch fonts or external resources.
+
 ## `maxPixels` guard
 
 `check_dimensions(width, height, maxPixels)` is exported from every WASM module and called from
@@ -536,6 +664,8 @@ Runtime npm dependencies: **none**. Dev-only: TypeScript, Vitest, Playwright cor
 | `jpeg-encoder` | `/jpeg` | (MIT OR Apache-2.0) AND IJG |
 | `fast_image_resize` | `/resize` | MIT OR Apache-2.0 |
 | `exoquant` (**vendored**, 0.2.1) | `/quantize` | MIT (© Dennis Ranke) |
+| `moxcms` | `/ops` (ICC → sRGB) | BSD-3-Clause OR Apache-2.0 |
+| `resvg` / `usvg` / `tiny-skia` | `/svg` | Apache-2.0 OR MIT / Apache-2.0 OR MIT / BSD-3-Clause |
 | `wasm-bindgen` | all | MIT OR Apache-2.0 |
 
 `exoquant` 0.2.0 is copied into `crates/quantize/vendor/exoquant` with one change: the colour
@@ -568,15 +698,26 @@ Two libraries from the initial Phase 1 plan cannot be used as-is in a pure-Rust 
 `wasm-opt -all` (binaryen 134) produces a module `WebAssembly.validate` rejects; the build enables
 post-MVP features explicitly and fails the build if validation does not pass.
 
+Phase 3 additions:
+
+3. **`resvg` 0.51 is built with `default-features = false`** — the default feature set pulls
+   `text` (harfrust/skrifa/fontdb) and embedded image decoders (GIF/WebP/JPEG), which roughly
+   doubles the module. Without them the SVG artifact is ~250 kB brotli and renders shapes, paths,
+   gradients, patterns, clips, masks and filters; text and embedded raster images are skipped.
+4. **ICC colour management uses `moxcms` 0.9** (BSD-3-Clause OR Apache-2.0) with only its `lut`
+   feature: `ColorProfile::new_from_slice()` + `create_transform_8bit(Rgba → Rgba)` to sRGB.
+   Profiles are limited to 4 MiB; unparsable profiles → `DECODE_FAILED`. Alpha is copied through
+   untouched (colour management does not change opacity).
+
 ## Development
 
 ```sh
 npm ci
 npm run build:wasm      # wasm-pack --target web --release + wasm-opt -Oz per crate
-npm run test:rust       # cargo test --workspace  (46 workspace tests + 13 vendored exoquant tests/doctests)
+npm run test:rust       # cargo test --workspace  (69 workspace tests + 13 vendored exoquant tests/doctests)
 npm run build           # tsc → dist/ + copy src/wasm → dist/wasm
-npm test                # Vitest, Node (67 tests)
-npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (9 tests)
+npm test                # Vitest, Node (86 tests)
+npm run test:browser    # builds, then Playwright: PW_BROWSER=chromium|firefox|webkit (11 tests)
 npm run check:size      # brotli budgets
 npm run check:package   # publint + attw (ESM-only profile)
 npm run check:deny      # cargo deny check (advisories, licenses, bans, sources)
@@ -594,7 +735,7 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | --- | --- | --- |
 | 1 | v0.1.0 | Core encoders (AVIF/PNG/JPEG) + HQ resize — **done** |
 | 2 | v0.2.0 | Lossy PNG 8-bit palette (`/quantize`, `exoquant`), indexed PNG (`encodePngIndexed` + `encodePng({ colors })`), `pipeline` subpath (`fromRgba().pipe().encode()`), worker descriptors `quantizeCodec()` / `pngCodec({ indexed: true })` — **done** |
-| 3 | v0.3.0 | `ops` (crop/trim/composite/blur/sharpen/grayscale, ICC → sRGB) and `svg` (`resvg`) |
+| 3 | v0.3.0 | Pixel ops (`/ops`: crop, trim, rotate, flip, composite, blur, sharpen, grayscale, ICC → sRGB via `moxcms`), SVG rasterizer (`/svg`, resvg 0.51), pipeline `fromSvg()` + ops steps, worker descriptors `opsCodec()` / `svgCodec()` — **done** |
 | 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
 
 ## License

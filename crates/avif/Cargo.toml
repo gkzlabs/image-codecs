@@ -12,7 +12,7 @@ description = "AVIF encoder (ravif/rav1e) for @gkzlabs/image-codecs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-image-codecs-common = { path = "../common", version = "0.2.0" }
+image-codecs-common = { path = "../common", version = "0.3.0" }
 wasm-bindgen = "0.2.131"
 ravif = { version = "0.13.0", default-features = false }
 rgb = { version = "0.8.53", default-features = false, features = ["as-bytes"] }

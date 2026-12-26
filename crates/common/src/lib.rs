@@ -16,6 +16,8 @@ pub enum CodecError {
     UnsupportedOption,
     /// The underlying encoder failed.
     EncodeFailed,
+    /// The input could not be decoded (e.g. malformed SVG / ICC profile).
+    DecodeFailed,
 }
 
 impl CodecError {
@@ -27,6 +29,7 @@ impl CodecError {
             CodecError::BufferLengthMismatch => "BUFFER_LENGTH_MISMATCH",
             CodecError::UnsupportedOption => "UNSUPPORTED_OPTION",
             CodecError::EncodeFailed => "ENCODE_FAILED",
+            CodecError::DecodeFailed => "DECODE_FAILED",
         }
     }
 
@@ -47,6 +50,7 @@ impl CodecError {
             }
             CodecError::UnsupportedOption => "unsupported option value".to_string(),
             CodecError::EncodeFailed => "encoder failed".to_string(),
+            CodecError::DecodeFailed => "decoder failed".to_string(),
         }
     }
 

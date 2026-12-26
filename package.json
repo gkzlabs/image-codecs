@@ -1,7 +1,7 @@
 {
   "name": "@gkzlabs/image-codecs",
-  "version": "0.2.0",
-  "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG), high-quality resizer and palette quantization. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
+  "version": "0.3.0",
+  "description": "Pure Rust + WASM SIMD128 image codecs (AVIF, PNG, JPEG), resizer, palette quantization, pixel ops (crop/composite/filters/ICC), SVG rasterizer and a lazy pipeline. Zero runtime dependencies, tree-shakeable subpath exports, CSP-safe.",
   "author": "GKzLabs",
   "license": "MIT",
   "type": "module",
@@ -28,6 +28,15 @@
     "palette",
     "pngquant",
     "pipeline",
+    "svg",
+    "resvg",
+    "crop",
+    "blur",
+    "sharpen",
+    "composite",
+    "icc",
+    "cms",
+    "watermark",
     "image-compression",
     "zero-dependencies",
     "typescript"
@@ -64,6 +73,14 @@
     "./pipeline": {
       "types": "./dist/pipeline.d.ts",
       "default": "./dist/pipeline.js"
+    },
+    "./ops": {
+      "types": "./dist/ops.d.ts",
+      "default": "./dist/ops.js"
+    },
+    "./svg": {
+      "types": "./dist/svg.d.ts",
+      "default": "./dist/svg.js"
     },
     "./package.json": "./package.json"
   },

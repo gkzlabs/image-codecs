@@ -58,7 +58,7 @@ export interface Uint8RgbaImage {
   height: number;
 }
 
-export type CodecFormat = 'avif' | 'png' | 'jpeg' | 'rgba' | 'quantize';
+export type CodecFormat = 'avif' | 'png' | 'jpeg' | 'rgba' | 'quantize' | 'svg';
 
 export type ResizeFilter = 'lanczos3' | 'mitchell' | 'bilinear';
 
@@ -72,6 +72,7 @@ export type CodecErrorCode =
   | 'UNSUPPORTED_OPTION'
   | 'INVALID_OPTION'
   | 'ENCODE_FAILED'
+  | 'DECODE_FAILED'
   | 'WASM_LOAD_FAILED';
 
 /** Error thrown by every codec. `code` is stable and machine readable. */
@@ -227,7 +228,148 @@ export type CodecEntry =
   | 'encode_png_indexed'
   | 'encode_jpeg'
   | 'resize_rgba'
-  | 'quantize_rgba';
+  | 'quantize_rgba'
+  | 'crop_rgba'
+  | 'trim_rgba'
+  | 'rotate_rgba'
+  | 'flip_rgba'
+  | 'composite_rgba'
+  | 'blur_rgba'
+  | 'sharpen_rgba'
+  | 'grayscale_rgba'
+  | 'convert_icc_to_srgb'
+  | 'rasterize_svg';
+
+// ---------------------------------------------------------------------------
+// Phase 3 — ops (geometry, compositing, filters, colour management)
+// ---------------------------------------------------------------------------
+
+/** Operation names understood by `@gkzlabs/image-codecs/ops`. */
+export type OpsOperation =
+  | 'crop'
+  | 'trim'
+  | 'rotate'
+  | 'flip'
+  | 'composite'
+  | 'blur'
+  | 'sharpen'
+  | 'grayscale'
+  | 'icc';
+
+export interface CropOptions extends CommonOptions {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TrimOptions extends CommonOptions {
+  /** Max per-channel difference from the top-left pixel (0..=255, default 0). */
+  tolerance?: number;
+}
+
+/** Trimmed image plus its top-left offset in the source. */
+export interface TrimResult extends Uint8RgbaImage {
+  x: number;
+  y: number;
+}
+
+export interface RotateOptions extends CommonOptions {
+  degrees: 90 | 180 | 270;
+}
+
+export type FlipAxis = 'horizontal' | 'vertical';
+
+export interface FlipOptions extends CommonOptions {
+  /** Default `'horizontal'`. */
+  axis?: FlipAxis;
+}
+
+export type CompositeGravity =
+  | 'top-left'
+  | 'top'
+  | 'top-right'
+  | 'left'
+  | 'center'
+  | 'right'
+  | 'bottom-left'
+  | 'bottom'
+  | 'bottom-right';
+
+export interface CompositeOptions extends CommonOptions {
+  /** Position the overlay by gravity; `x`/`y` then act as offsets. */
+  gravity?: CompositeGravity;
+  /** Absolute offset (no gravity) or offset from the gravity position. */
+  x?: number;
+  y?: number;
+  /** 0..=1 multiplier on the overlay alpha (default 1). */
+  opacity?: number;
+}
+
+export interface BlurOptions extends CommonOptions {
+  /** Gaussian sigma in pixels, 0..=64 (0 = copy). */
+  sigma: number;
+}
+
+export interface SharpenOptions extends CommonOptions {
+  /** Unsharp-mask sigma, 0.1..=10 (default 1). */
+  sigma?: number;
+  /** Unsharp-mask amount, 0..=10 (default 1, 0 = copy). */
+  amount?: number;
+}
+
+export interface IccOptions extends CommonOptions {
+  /** Raw ICC profile bytes (1 byte .. 4 MiB). */
+  icc: Uint8Array;
+}
+
+/** `options` carried by an `opsCodec()` descriptor. */
+export interface OpsDescriptorOptions {
+  maxPixels: number;
+  sigma?: number;
+  amount?: number;
+  degrees?: number;
+  vertical?: boolean;
+  x?: number;
+  y?: number;
+  outWidth?: number;
+  outHeight?: number;
+  opacity?: number;
+  tolerance?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — svg
+// ---------------------------------------------------------------------------
+
+/** How the SVG is scaled to the requested size. */
+export type SvgFit = 'original' | 'contain' | 'stretch' | 'cover';
+
+/** Straight RGBA colour, 0..=255 per channel. */
+export type RgbaColor = readonly [number, number, number, number];
+
+export interface SvgRasterizeOptions extends CommonOptions {
+  /** Requested width (`0` / omitted = derive from the SVG). */
+  width?: number;
+  /** Requested height (`0` / omitted = derive from the SVG). */
+  height?: number;
+  /** Default `'contain'` when any size is given, otherwise `'original'`. */
+  fitTo?: SvgFit;
+  /** Painted under the SVG (e.g. `[255, 255, 255, 255]`); default transparent. */
+  background?: RgbaColor | null;
+}
+
+/** SVG input: markup as a string, or raw UTF-8 / gzip bytes. */
+export type SvgInput = string | Uint8Array;
+
+/** `options` carried by an `svgCodec()` descriptor. */
+export interface SvgDescriptorOptions {
+  width: number;
+  height: number;
+  fit: number;
+  background: Uint8Array;
+  maxPixels: number;
+}
 
 /**
  * Descriptor consumed by `@gkzlabs/image-compression` (`v2.1+`) so a

@@ -1,0 +1,23 @@
+[package]
+name = "image-codecs-svg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "SVG → RGBA8 rasterizer (resvg, pure Rust) for @gkzlabs/image-codecs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# resvg 0.51 with default-features = false: shapes, paths, gradients, clips,
+# masks and filters — no text layout (fontdb/harfrust), no gzip svgz, no
+# embedded raster image decoders. That keeps the module inside its size budget.
+[dependencies]
+image-codecs-common = { path = "../common", version = "0.3.0" }
+wasm-bindgen = "0.2.131"
+resvg = { version = "0.51.0", default-features = false }
+
+[features]
+default = []

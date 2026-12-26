@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** All codec crates shipped in `src/wasm/<name>/`. */
-const ALL_CRATES = ['avif', 'png', 'jpeg', 'resize', 'quantize'];
+const ALL_CRATES = ['avif', 'png', 'jpeg', 'resize', 'quantize', 'ops', 'svg'];
 
 const requested = process.argv.slice(2).filter((a) => !a.startsWith('-'));
 const crates = requested.length > 0 ? requested : ALL_CRATES;

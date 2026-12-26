@@ -82,6 +82,15 @@ const images = {
   '1920x1080': makeImage(1920, 1080),
 };
 
+/** SVG document sized to the given canvas (gradient + circle), for the SVG bench row. */
+const svgDocument = (w, h) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+  `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+  `<stop offset="0" stop-color="#ff0055"/><stop offset="1" stop-color="#00ccff"/>` +
+  `</linearGradient></defs>` +
+  `<rect width="${w}" height="${h}" fill="url(#g)"/>` +
+  `<circle cx="${w / 4}" cy="${h / 2}" r="${h / 5}" fill="#ffee00"/></svg>`;
+
 // --- cold start: first call includes glue import + wasm instantiation --------
 const coldImage = makeImage(64, 64);
 const results = [];
@@ -137,6 +146,24 @@ for (const [label, image] of Object.entries(images)) {
       fn: () => lib.encodePng(image, { colors: 256, level: 1 }),
       warmup: 1,
       runs: 2,
+    },
+    {
+      op: 'ops blur sigma 4',
+      fn: () => lib.blurRgba(image, { sigma: 4 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'ops sharpen sigma 1 amount 1',
+      fn: () => lib.sharpenRgba(image, { sigma: 1, amount: 1 }),
+      warmup: 1,
+      runs: 3,
+    },
+    {
+      op: 'svg rasterize (original size)',
+      fn: () => lib.rasterizeSvg(svgDocument(image.width, image.height)),
+      warmup: 1,
+      runs: 3,
     },
     {
       op: 'jpeg q75 prog 4:4:4',
@@ -198,11 +225,12 @@ lines.push('');
 lines.push('| Image | Operation | Median | Output |');
 lines.push('| ----- | --------- | -----: | -----: |');
 for (const r of results) {
-  const sizeLabel = r.op.startsWith('resize')
-    ? `${(r.size / 1024 / 1024).toFixed(2)} MB rgba`
-    : r.op.startsWith('quantize')
-      ? `${(r.size / 1024).toFixed(1)} kB palette+indices`
-      : `${(r.size / 1024).toFixed(1)} kB`;
+  const sizeLabel =
+    r.op.startsWith('resize') || r.op.startsWith('ops ') || r.op.startsWith('svg rasterize')
+      ? `${(r.size / 1024 / 1024).toFixed(2)} MB rgba`
+      : r.op.startsWith('quantize')
+        ? `${(r.size / 1024).toFixed(1)} kB palette+indices`
+        : `${(r.size / 1024).toFixed(1)} kB`;
   lines.push(`| ${r.label} | ${r.op} | ${r.ms.toFixed(1)} ms | ${sizeLabel} |`);
 }
 lines.push('');
@@ -213,6 +241,8 @@ lines.push('- `png` default is level 1 (miniz_oxide level 10): fast, within a fe
 lines.push('- `quantize` (exoquant K-Means + Floyd–Steinberg, deterministic) is the expensive step of the lossy PNG path — seconds at 1080p; `dither: "none"` is ~15% faster and compresses better.');
 lines.push('- `png indexed` encodes already-quantized pixels (1/2/4/8-bit indexed PNG) in milliseconds; `png lossy colors=256` = `quantize` + `png indexed` in one call.');
 lines.push('- `jpeg` progressive + optimized Huffman tables costs a little more CPU than baseline for a smaller file.');
+lines.push('- `ops blur` / `ops sharpen` are pure-Rust separable Gaussian passes on premultiplied alpha; sharpen = blur + unsharp combination, so it costs ~2× blur.');
+lines.push('- `svg rasterize` (resvg/usvg 0.51 + tiny-skia, no text feature) includes parsing the SVG string on every call — cache the RGBA result if the same SVG is rasterized repeatedly.');
 lines.push('- `resize` linear light runs a f32 convolution in Rust (not the SIMD u8 path), so it is slower than the default sRGB resize.');
 lines.push('- First call per codec in a process also pays WASM instantiation and is not included in these numbers.');
 lines.push('');

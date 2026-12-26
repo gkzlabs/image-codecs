@@ -286,3 +286,61 @@ describe('browser: lossy palette PNG + pipeline', () => {
     expect(result.indexedWidth).toBe(16);
   }, 60_000);
 });
+
+describe('browser: ops + SVG rasterizer + full pipeline', () => {
+  it('rasterizes SVG → resize → composite → sharpen → PNG/AVIF/JPEG in the browser', async () => {
+    const result = await harness<{
+      magic: { png: number[]; avif: number[]; jpeg: number[] };
+      pngColorType: number;
+      dims: Record<'png' | 'avif' | 'jpeg', { width: number; height: number }>;
+      sizes: Record<'png' | 'avif' | 'jpeg', number>;
+      overlayPixel: number[];
+      svgPixel: number[];
+      steps: number;
+      directDims: { width: number; height: number };
+    }>('svgPipeline');
+
+    expect(result.magic.png).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(Buffer.from(result.magic.avif).toString('latin1')).toBe('ftypavif');
+    expect(result.magic.jpeg).toEqual([0xff, 0xd8, 0xff]);
+    expect(result.pngColorType).toBe(2);
+    for (const format of ['png', 'avif', 'jpeg'] as const) {
+      expect(result.dims[format]).toEqual({ width: 64, height: 32 });
+      expect(result.sizes[format]).toBeGreaterThan(50);
+    }
+    // bottom-right 8×8 block is the opaque blue overlay (0,128,255)
+    expect(result.overlayPixel).toEqual([0, 128, 255, 255]);
+    // top-left still shows the SVG gradient + dark background paint
+    expect(result.svgPixel[3]).toBe(255);
+    expect(result.svgPixel[0]).toBeGreaterThan(150); // pinkish start of #ff0055 → #00ccff
+    expect(result.svgPixel[2]).toBeGreaterThan(30);
+    expect(result.steps).toBe(3);
+    expect(result.directDims).toEqual({ width: 40, height: 20 });
+  }, 120_000);
+
+  it('runs ops + svg subpaths in the browser (grayscale, blur, trim, ICC, rasterize)', async () => {
+    const result = await harness<{
+      grayChannelsEqual: boolean;
+      graySize: number;
+      blurredDiffers: boolean;
+      trimmed: { x: number; y: number; width: number; height: number };
+      iccLength: number;
+      iccMatches: boolean;
+      rasterDims: { width: number; height: number };
+      rasterPixel: number[];
+      svgError: string | null;
+      wrappersOk: boolean;
+    }>('opsAndSvg');
+
+    expect(result.wrappersOk).toBe(true);
+    expect(result.grayChannelsEqual).toBe(true);
+    expect(result.graySize).toBe(32 * 32 * 4);
+    expect(result.blurredDiffers).toBe(true);
+    expect(result.trimmed).toEqual({ x: 4, y: 4, width: 8, height: 8 });
+    expect(result.iccLength).toBe(616);
+    expect(result.iccMatches).toBe(true);
+    expect(result.rasterDims).toEqual({ width: 10, height: 5 });
+    expect(result.rasterPixel).toEqual([0, 255, 0, 255]);
+    expect(result.svgError).toBe('DECODE_FAILED');
+  }, 60_000);
+});

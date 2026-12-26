@@ -33,13 +33,16 @@ npm run test:browser   # builds, then Playwright: PW_BROWSER=chromium|firefox|we
 
 ```
 crates/common   validation + error codes shared by every codec
-crates/avif     ravif / rav1e encoder          → src/wasm/avif/
-crates/png      pure Rust PNG encoder          → src/wasm/png/
-crates/jpeg     jpeg-encoder wrapper           → src/wasm/jpeg/
-crates/resize   fast_image_resize + linear.rs  → src/wasm/resize/
-src/*.ts        public API (subpath per codec), loader, types
+crates/avif     ravif / rav1e encoder            → src/wasm/avif/
+crates/png      pure Rust PNG encoder (RGBA + indexed) → src/wasm/png/
+crates/jpeg     jpeg-encoder wrapper             → src/wasm/jpeg/
+crates/resize   fast_image_resize + linear.rs    → src/wasm/resize/
+crates/quantize palette quantization (vendored exoquant) → src/wasm/quantize/
+crates/ops      crop/trim/rotate/flip/composite/blur/sharpen/grayscale/ICC (moxcms) → src/wasm/ops/
+crates/svg      SVG → RGBA rasterizer (resvg 0.51) → src/wasm/svg/
+src/*.ts        public API (subpath per codec/ops/svg/pipeline), loader, types
 scripts/        build-wasm.mjs, check-size.mjs, copy-assets.mjs
-tests/          node.spec.ts (Vitest), browser.spec.ts (Playwright), fixtures/
+tests/          node.spec.ts (Vitest), browser.spec.ts (Playwright), fixtures/ (incl. srgb.icc)
 ```
 
 Generated artifacts (`src/wasm/`, `dist/`, `target/`) are git-ignored.

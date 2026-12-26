@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.2.x   | :white_check_mark: (current) |
+| 0.3.x   | :white_check_mark: (current) |
+| 0.2.x   | :white_check_mark: critical fixes only |
 | 0.1.x   | :white_check_mark: critical fixes only |
 
 Pre-1.0: only the latest minor receives security fixes.
@@ -25,7 +26,7 @@ sure the original message arrived.
 
 - Type of vulnerability (e.g. out-of-bounds read, memory exhaustion, infinite loop, unsafe WASM import)
 - Affected versions of `@gkzlabs/image-codecs`
-- Affected codec / subpath (`/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/pipeline`) and input that triggers it
+- Affected codec / subpath (`/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`, `/pipeline`) and input that triggers it
 - Minimal reproduction (image dimensions, options, bytes if small)
 - Impact — what can an attacker do?
 - Suggested fix, if any
@@ -56,7 +57,26 @@ sure the original message arrived.
      `rgba.len() != width * height * 4` (`BUFFER_LENGTH_MISMATCH`) are rejected before any buffer
      is allocated inside the codec.
   These paths are covered by unit tests in every crate (`common`, `avif`, `png`, `jpeg`,
-  `resize`, `quantize`) plus the Node suite (`tests/node.spec.ts` → "Security guardrails").
+  `resize`, `quantize`, `ops`, `svg`) plus the Node suite (`tests/node.spec.ts` → "Security guardrails").
+- **Ops inputs** — every `/ops` call validates the RGBA buffer and both dimensions before copying
+  (`maxPixels` guard) and re-validates in Rust. Options are clamped or rejected: `crop` rectangle
+  must lie inside the image, `rotate` accepts only 90/180/270, `opacity` 0..=1, `blur` sigma
+  0..=64 (kernel radius ≤ 192 px), `sharpen` sigma 0.1..=10 / amount 0..=10, `trim` tolerance
+  0..=255. `blur`/`sharpen` allocate premultiplied f32 buffers (16 bytes/pixel each + one temp),
+  `composite` copies the base — the same `maxPixels` tuning applies on memory-bound runtimes.
+- **SVG parsing (untrusted markup)** — `usvg`/`roxmltree` parse the markup with no filesystem,
+  network or font access: `resources_dir` is unset, no font database is compiled in (text is
+  ignored), embedded raster image decoders are disabled, and no external resource is fetched. The
+  output canvas is validated with `validate_dimensions(out_w, out_h, maxPixels)` **before** the
+  tiny-skia pixmap is allocated; malformed markup or a missing intrinsic size fails with
+  `DECODE_FAILED`, oversized canvases with `TOO_MANY_PIXELS`. `usvg`'s default nesting limit
+  (`max_depth = 1024`) is kept.
+- **ICC profiles (untrusted bytes)** — `/ops` caps the profile at 4 MiB before `moxcms` parses it;
+  unparsable profiles → `DECODE_FAILED`, profiles that cannot build an RGBA → sRGB transform →
+  `UNSUPPORTED_OPTION`. The transform runs row by row on the already-validated pixel buffer.
+- **Reduced SVG feature set** — the `/svg` module is compiled with resvg's `default-features =
+  false` (no text shaping / font parsing, no GIF/WebP/JPEG decoders, no gzip `.svgz`): less
+  parsing surface and a smaller artifact.
 - **Indexed PNG input** (`encodePngIndexed`, `encodePng(indexed)`) is validated in Rust before any
   allocation: palette length must be a non-zero multiple of 4 with ≤ 256 entries, `indices.len()`
   must equal `width * height`, and every index must be `< palette.len()` — a palette index is never

@@ -19,6 +19,8 @@ export const BUDGETS_KB = {
   jpeg: 95,
   resize: 110,
   quantize: 65,
+  ops: 170,
+  svg: 460,
 };
 
 const json = process.argv.includes('--json');
