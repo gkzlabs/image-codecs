@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Encoder presets** on `@gkzlabs/image-codecs/image-compression`: `createCompressionCodecs({ preset })`
+- **Encoder presets** on `@gkzlabs/image-codecs/image-compression`: `createCompressionCodecs({ preset })` (enabled encoder modules load in parallel at creation; AVIF `speed` dominates time, so keep quality ~0.80–0.90 for the best speed/quality point)
   with `'fast'` (measured JPEG fast preset: 16 ms / SSIM 0.9683 vs `@jsquash/jpeg` 124 ms / SSIM 0.9646 on the demo 1376×768 photo) (AVIF speed 10, PNG level 0, baseline 4:2:0 JPEG — fastest, ignores size),
   `'balanced'` (defaults) and `'small'` (AVIF speed 1, PNG zopfli level 6, baseline 4:2:0 JPEG —
   smallest, ignores time). Per-format options override the preset; `COMPRESSION_PRESET_DEFAULTS`

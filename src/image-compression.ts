@@ -395,8 +395,21 @@ export async function createCompressionCodecs(
   }
 
   const avif = presetOptions<AvifCallOptions>(preset, 'avif', options.avif);
-  if (avif) {
-    const { avifCodec, encodeAvif } = await import('./avif.js');
+  const jpeg = presetOptions<JpegCallOptions>(preset, 'jpeg', options.jpeg);
+  const png = presetOptions<PngCallOptions>(preset, 'png', options.png);
+
+  // Load enabled encoder modules (and probe native HEIC) in parallel so enabling
+  // multiple codecs does not serialize dynamic-import round trips.
+  const heicNativePending =
+    options.heic && options.heic.force !== true ? supportsNativeHeic() : Promise.resolve(false);
+  const [avifMod, jpegMod, pngMod] = await Promise.all([
+    avif ? import('./avif.js') : null,
+    jpeg ? import('./jpeg.js') : null,
+    png ? import('./png.js') : null,
+  ]);
+
+  if (avif && avifMod) {
+    const { avifCodec, encodeAvif } = avifMod;
     const descriptor = toCoreDescriptor(
       avifCodec(avif) as unknown as RawDescriptor,
       'image-codecs:avif',
@@ -413,9 +426,8 @@ export async function createCompressionCodecs(
     });
   }
 
-  const jpeg = presetOptions<JpegCallOptions>(preset, 'jpeg', options.jpeg);
-  if (jpeg) {
-    const { jpegCodec, encodeJpeg } = await import('./jpeg.js');
+  if (jpeg && jpegMod) {
+    const { jpegCodec, encodeJpeg } = jpegMod;
     const raw = jpegCodec(jpeg) as unknown as RawDescriptor;
     const rawOptions = (raw.options ?? {}) as Record<string, unknown>;
     const descriptor = toCoreDescriptor(
@@ -434,9 +446,8 @@ export async function createCompressionCodecs(
     });
   }
 
-  const png = presetOptions<PngCallOptions>(preset, 'png', options.png);
-  if (png) {
-    const { pngCodec, encodePng } = await import('./png.js');
+  if (png && pngMod) {
+    const { pngCodec, encodePng } = pngMod;
     const descriptor = toCoreDescriptor(
       pngCodec(png) as unknown as RawDescriptor,
       'image-codecs:png',
@@ -454,7 +465,7 @@ export async function createCompressionCodecs(
   }
 
   if (options.heic) {
-    const native = await supportsNativeHeic();
+    const native = await heicNativePending;
     if (options.heic.force === true || !native) {
       codecs.push(createHeicDecoder(options.heic));
     }

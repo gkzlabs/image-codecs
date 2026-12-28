@@ -521,8 +521,10 @@ use the `/png` palette path (`colors: 256`) separately when a smaller lossy PNG 
 
 The JPEG fast preset is ~7.7× faster than `@jsquash/jpeg` on this sample **and** has higher
 SSIM at the same nominal quality (it trades a larger file for that speed/quality). PNG presets
-are lossless (SSIM 1.0); AVIF remains the size-oriented format (speed 10 minimizes encode time;
-use `small` when size matters more than time and raise `quality` for higher SSIM when needed).
+are lossless (SSIM 1.0). For AVIF, `speed` dominates encode time: on this sample `speed: 10`
+at q65 was 1,192 ms (SSIM 0.9458) while q85 was 1,250 ms (SSIM 0.9694) — only ~5% slower for
+substantially higher quality, so keep quality around 0.80–0.90 with the `fast` preset instead
+of lowering it to chase a few milliseconds. Use `small` when size matters more than time.
 These are single-sample measurements for preset tuning, not a universal benchmark — rerun
 `bench/compare` for corpus-wide matched-SSIM numbers.
 
