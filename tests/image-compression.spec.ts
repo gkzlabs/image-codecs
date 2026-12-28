@@ -77,7 +77,7 @@ describe('image-compression adapter', () => {
     expect(desc('image-codecs-avif')['speed']).toBe(1);
     expect(desc('image-codecs-png')['level']).toBe(6);
     expect(desc('image-codecs-jpeg')).toMatchObject({
-      progressive: true,
+      progressive: false,
       chromaSubsampling: '4:2:0',
     });
   });

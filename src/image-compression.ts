@@ -110,7 +110,7 @@ export interface HeicDecoderOptions {
  *   baseline 4:2:0 JPEG). Expect larger files than `small`.
  * - `balanced` — codec defaults (AVIF speed 6, PNG level 1, progressive JPEG).
  * - `small` — smallest output, ignores encode time (AVIF speed 1, PNG zopfli
- *   level 6, progressive 4:2:0 JPEG). Expect seconds, especially PNG.
+ *   level 6, baseline 4:2:0 JPEG). Expect seconds, especially PNG.
  */
 export type CompressionPreset = 'fast' | 'balanced' | 'small';
 
@@ -127,7 +127,7 @@ export const COMPRESSION_PRESET_DEFAULTS = {
   },
   small: {
     avif: { speed: 1 },
-    jpeg: { progressive: true, chromaSubsampling: '4:2:0' },
+    jpeg: { progressive: false, chromaSubsampling: '4:2:0' },
     png: { level: 6 },
   },
 } as const satisfies Record<

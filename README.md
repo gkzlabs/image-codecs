@@ -493,7 +493,7 @@ under your control at compression time; presets only trade encoder effort agains
 | --- | --- | --- | --- | --- |
 | `'fast'` | `speed: 10` (fastest, largest) | `level: 0` (`sirocco`, fastest) | `progressive: false`, `4:2:0` (baseline, fastest) | Interactive previews, throughput; ignores file size |
 | `'balanced'` (default) | `speed: 6` | `level: 1` (streaming `flate2` + `zlib-rs`) | `progressive: true`, `4:4:4` | General use |
-| `'small'` | `speed: 1` (slowest, smallest) | `level: 6` (`zopfli`, seconds — smallest) | `progressive: true`, `4:2:0` (smallest) | Archiving, upload limits; ignores encode time |
+| `'small'` | `speed: 1` (slowest, smallest) | `level: 6` (`zopfli`, seconds — smallest) | `progressive: false`, `4:2:0` (smallest measured) | Archiving, upload limits; ignores encode time |
 
 ```ts
 // Fast mode: minimise encode time, accept larger files.
