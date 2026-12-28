@@ -1065,7 +1065,9 @@ Requirements: Rust stable with the `wasm32-unknown-unknown` target, `wasm-pack`,
 | 3.4 | v0.6.1 | Memory + free-wins pass: linear-light resize row ring-buffer (peak 59.3 → 11.9 MB, −40% time), PNG RGBA borrow (peak 33.9 → 25.6 MB), `svg` `wasm-opt -O3`, AVIF opaque path verified already automatic in ravif — **done** |
 | 3.5 | v0.6.2 | WorkerPool support: `init(source?)` on every WASM subpath (accepts `WebAssembly.Module`, idempotent + concurrent dedupe), `./wasm/*` (+ `./dist/wasm/*`) package exports — **done** |
 | 3.6 | v0.7.0 | Hardening pass: flat CSR tap table with fallible allocation in linear-light resize (B2); `maxDimension` 65,535 + `maxMemoryBytes` 256 MiB pre-flight guards and `MEMORY_BUDGET_EXCEEDED` across every codec/op (B3) — **done** |
-| 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIMULACRA2/PSNR), API contract lock, OpenSSF Best Practices, demo on `compress.gkz.info` |
+| 4 | v1.0.0 | Benchmarks vs `@jsquash/*` and Canvas2D (SSIM + PSNR, matched SSIM 0.95), API contract lock, SLSA Provenance + OpenSSF Scorecard workflow (OpenSSF Best Practices badge after `bestpractices.dev` registration), demo on [`compress.gkz.info`](https://compress.gkz.info) live (core 3.0.0 + image-codecs 1.2.0) — **done** |
+| 4.1 | v1.1.0 | Official `@gkzlabs/image-compression` adapter (`./image-compression`), native-first HEIC decoders via bundler-safe loader subpaths (`./heic-heic2any`, `./heic-libheif`), optional peers — **done** |
+| 4.2 | v1.2.0 | Encoder presets (`fast`, `balanced`, `small`), `precompile: true`, parallel module loading + documented preset quality/speed evidence — **done** |
 
 ## License
 
