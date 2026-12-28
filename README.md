@@ -511,6 +511,21 @@ win over the preset. For AVIF, `speed` is 1 (slowest/smallest) to 10 (fastest); 
 2–6 use zopfli and are much slower than level 0–1. `small` for PNG is still lossless RGBA PNG;
 use the `/png` palette path (`colors: 256`) separately when a smaller lossy PNG is acceptable.
 
+**Quality and speed evidence (demo photo, 1376×768, Node 22, RGB SSIM against source):**
+
+| Encoder | Settings | Encode time | Output | SSIM |
+| --- | --- | ---: | ---: | ---: |
+| `@gkzlabs/image-codecs` JPEG | `fast` preset — baseline 4:2:0, q85 | 16 ms | 188 kB | 0.9683 |
+| `@jsquash/jpeg` 2.1.1 | progressive, q85 | 124 ms | 162 kB | 0.9646 |
+| `@gkzlabs/image-codecs` AVIF | `fast` preset — speed 10, q85 | 1,250 ms | ~130 kB | 0.9694 |
+
+The JPEG fast preset is ~7.7× faster than `@jsquash/jpeg` on this sample **and** has higher
+SSIM at the same nominal quality (it trades a larger file for that speed/quality). PNG presets
+are lossless (SSIM 1.0); AVIF remains the size-oriented format (speed 10 minimizes encode time;
+use `small` when size matters more than time and raise `quality` for higher SSIM when needed).
+These are single-sample measurements for preset tuning, not a universal benchmark — rerun
+`bench/compare` for corpus-wide matched-SSIM numbers.
+
 ### Bundler-safe HEIC loaders
 
 Optional HEIC peers are never imported by the main adapter entry. Use the dedicated loader
