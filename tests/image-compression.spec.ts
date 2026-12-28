@@ -122,6 +122,29 @@ describe('image-compression adapter', () => {
     ).rejects.toThrow('Unknown compression preset');
   });
 
+  it('precompile: true compiles enabled wasm and attaches the shared module', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), {
+        headers: { 'content-type': 'application/wasm' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const bundle = await createCompressionCodecs({
+      preset: 'fast',
+      avif: true,
+      png: true,
+      jpeg: true,
+      precompile: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const codec of bundle.codecs) {
+      const descriptor = (codec as { workerDescriptor?: { wasmModule?: unknown; wasmUrl?: string } })
+        .workerDescriptor;
+      expect(descriptor?.wasmUrl).toBeTruthy();
+      expect(descriptor?.wasmModule).toBeInstanceOf(WebAssembly.Module);
+    }
+  });
+
   it('returns an empty bundle when no codec is enabled', async () => {
     const bundle = await createCompressionCodecs();
     expect(bundle.codecs).toEqual([]);

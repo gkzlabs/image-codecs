@@ -142,6 +142,12 @@ export const COMPRESSION_PRESET_DEFAULTS = {
 export interface CompressionCodecsOptions {
   /** Speed/size tuning applied to enabled encoders. Default `'balanced'`. */
   preset?: CompressionPreset;
+  /**
+   * Compile enabled encoder WASM modules during creation (in parallel) so the
+   * first encode avoids compile latency on the main thread. Default false;
+   * failures fall back to the normal lazy compile path.
+   */
+  precompile?: boolean;
   avif?: boolean | AvifCallOptions;
   png?: boolean | PngCallOptions;
   jpeg?: boolean | JpegCallOptions;
@@ -182,6 +188,52 @@ function resolveCodecUrl(value: string | URL): string {
     }
   }
   return href;
+}
+
+const compiledWasmByUrl = new Map<string, Promise<WebAssembly.Module>>();
+
+async function compileCodecWasm(url: string): Promise<WebAssembly.Module> {
+  let pending = compiledWasmByUrl.get(url);
+  if (!pending) {
+    pending = (async () => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Failed to fetch codec wasm: ${url} (${response.status})`);
+      if (
+        typeof WebAssembly.compileStreaming === 'function' &&
+        /wasm/i.test(response.headers.get('content-type') || '')
+      ) {
+        try {
+          return await WebAssembly.compileStreaming(response);
+        } catch {
+          // Body may be consumed — refetch and compile from bytes below.
+        }
+      }
+      const fresh = response.bodyUsed ? await fetch(url) : response;
+      if (!fresh.ok) throw new Error(`Failed to fetch codec wasm: ${url} (${fresh.status})`);
+      return WebAssembly.compile(await fresh.arrayBuffer());
+    })();
+    compiledWasmByUrl.set(url, pending);
+    pending.catch(() => {
+      if (compiledWasmByUrl.get(url) === pending) compiledWasmByUrl.delete(url);
+    });
+  }
+  return pending;
+}
+
+async function precompileEncoders(codecs: ImageCodecLike[]): Promise<void> {
+  await Promise.all(
+    codecs.map(async (codec) => {
+      if (!('mimeType' in codec)) return;
+      const descriptor = codec.workerDescriptor;
+      if (!descriptor?.wasmUrl || descriptor.wasmModule) return;
+      try {
+        const wasmModule = await compileCodecWasm(descriptor.wasmUrl);
+        codec.workerDescriptor = { ...descriptor, wasmModule };
+      } catch {
+        // Best-effort only: the core will compile lazily when the codec runs.
+      }
+    }),
+  );
 }
 
 /** Convert an image-codecs descriptor into the data-only core contract. */
@@ -462,6 +514,10 @@ export async function createCompressionCodecs(
       encode: (rgba, width, height, runtime) =>
         encodePng({ rgba, width, height }, encodeOptions('png', base, runtime) as PngCallOptions),
     });
+  }
+
+  if (options.precompile) {
+    await precompileEncoders(codecs);
   }
 
   if (options.heic) {

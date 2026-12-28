@@ -504,6 +504,10 @@ const small = await createCompressionCodecs({ preset: 'small', avif: true, png: 
 
 // Per-format options override the preset.
 const custom = await createCompressionCodecs({ preset: 'small', avif: { speed: 4 } });
+
+// Optional: compile enabled WASM modules during creation (parallel) so the
+// first encode has no main-thread compile latency. Default false.
+const warm = await createCompressionCodecs({ preset: 'fast', avif: true, precompile: true });
 ```
 
 `COMPRESSION_PRESET_DEFAULTS` exports the exact preset values. Explicit per-format options always
@@ -571,8 +575,11 @@ callers registering it directly must check native support themselves.
 
 Reuse one `createCompressionCodecs()` result and call `dispose()` (or use `using`) at teardown;
 do not create a new codec set per compression. WASM runs on CPU: for interactive UIs use
-`preset: 'fast'` (AVIF speed 10) with quality around `0.65–0.75`, and cap dimensions;
-for archival output use `preset: 'small'` and expect slower encodes (PNG zopfli especially). Native browser encoders
+`preset: 'fast'` (AVIF speed 10) with quality around `0.80–0.90` (lowering quality saves only
+~5% on AVIF), and cap dimensions; for archival output use `preset: 'small'` and expect slower
+encodes (PNG zopfli especially). Pass `precompile: true` to compile enabled WASM modules in
+parallel during creation — this removes the first-encode compile pause on the main thread
+(failures fall back to the normal lazy compile path). Native browser encoders
 remain faster for WebP/JPEG/PNG when the browser supports them; enable only the formats you need.
 
 ## API reference
