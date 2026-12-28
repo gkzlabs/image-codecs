@@ -517,7 +517,7 @@ use the `/png` palette path (`colors: 256`) separately when a smaller lossy PNG 
 | --- | --- | ---: | ---: | ---: |
 | `@gkzlabs/image-codecs` JPEG | `fast` preset — baseline 4:2:0, q85 | 16 ms | 188 kB | 0.9683 |
 | `@jsquash/jpeg` 2.1.1 | progressive, q85 | 124 ms | 162 kB | 0.9646 |
-| `@gkzlabs/image-codecs` AVIF | `fast` preset — speed 10, q85 | 1,250 ms | ~130 kB | 0.9694 |
+| `@gkzlabs/image-codecs` AVIF | `fast` preset — speed 10, q85 | 1,250 ms | 128 kB | 0.9694 |
 
 The JPEG fast preset is ~7.7× faster than `@jsquash/jpeg` on this sample **and** has higher
 SSIM at the same nominal quality (it trades a larger file for that speed/quality). PNG presets
