@@ -3,7 +3,7 @@
  * assignable to the core's public types. Executed by `tsc` (typecheck:test).
  */
 import type { CompressionOptions, ImageCompressionConfig } from '@gkzlabs/image-compression';
-import type { CompressionCodecsBundle } from '../src/image-compression.js';
+import type { CompressionCodecsBundle, CompressionCodecsOptions, CompressionPreset } from '../src/image-compression.js';
 
 type Assert<T extends true> = T;
 type BundleCodecs = CompressionCodecsBundle['codecs'];
@@ -21,3 +21,6 @@ export type AcceleratorAssignable = Assert<
     ? true
     : false
 >;
+
+export const presetCheck: CompressionPreset = 'fast';
+export const presetOptionCheck: CompressionCodecsOptions = { preset: 'small' };

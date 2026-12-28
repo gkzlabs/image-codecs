@@ -484,6 +484,54 @@ try {
 }
 ```
 
+### Encoder presets — fastest or smallest
+
+`createCompressionCodecs({ preset })` tunes all enabled encoders at once. `quality` (0..1) stays
+under your control at compression time; presets only trade encoder effort against output size.
+
+| Preset | AVIF | PNG | JPEG | Best for |
+| --- | --- | --- | --- | --- |
+| `'fast'` | `speed: 10` (fastest, largest) | `level: 0` (`sirocco`, fastest) | `progressive: false`, `4:2:0` (baseline, fastest) | Interactive previews, throughput; ignores file size |
+| `'balanced'` (default) | `speed: 6` | `level: 1` (streaming `flate2` + `zlib-rs`) | `progressive: true`, `4:4:4` | General use |
+| `'small'` | `speed: 1` (slowest, smallest) | `level: 6` (`zopfli`, seconds — smallest) | `progressive: false`, `4:2:0` (smallest measured) | Archiving, upload limits; ignores encode time |
+
+```ts
+// Fast mode: minimise encode time, accept larger files.
+const fast = await createCompressionCodecs({ preset: 'fast', avif: true, png: true, jpeg: true });
+
+// Small mode: minimise bytes, accept slower encodes (PNG zopfli can take seconds).
+const small = await createCompressionCodecs({ preset: 'small', avif: true, png: true, jpeg: true });
+
+// Per-format options override the preset.
+const custom = await createCompressionCodecs({ preset: 'small', avif: { speed: 4 } });
+
+// Optional: compile enabled WASM modules during creation (parallel) so the
+// first encode has no main-thread compile latency. Default false.
+const warm = await createCompressionCodecs({ preset: 'fast', avif: true, precompile: true });
+```
+
+`COMPRESSION_PRESET_DEFAULTS` exports the exact preset values. Explicit per-format options always
+win over the preset. For AVIF, `speed` is 1 (slowest/smallest) to 10 (fastest); for PNG, levels
+2–6 use zopfli and are much slower than level 0–1. `small` for PNG is still lossless RGBA PNG;
+use the `/png` palette path (`colors: 256`) separately when a smaller lossy PNG is acceptable.
+
+**Quality and speed evidence (demo photo, 1376×768, Node 22, RGB SSIM against source):**
+
+| Encoder | Settings | Encode time | Output | SSIM |
+| --- | --- | ---: | ---: | ---: |
+| `@gkzlabs/image-codecs` JPEG | `fast` preset — baseline 4:2:0, q85 | 16 ms | 188 kB | 0.9683 |
+| `@jsquash/jpeg` 2.1.1 | progressive, q85 | 124 ms | 162 kB | 0.9646 |
+| `@gkzlabs/image-codecs` AVIF | `fast` preset — speed 10, q85 | 1,250 ms | 128 kB | 0.9694 |
+
+The JPEG fast preset is ~7.7× faster than `@jsquash/jpeg` on this sample **and** has higher
+SSIM at the same nominal quality (it trades a larger file for that speed/quality). PNG presets
+are lossless (SSIM 1.0). For AVIF, `speed` dominates encode time: on this sample `speed: 10`
+at q65 was 1,192 ms (SSIM 0.9458) while q85 was 1,250 ms (SSIM 0.9694) — only ~5% slower for
+substantially higher quality, so keep quality around 0.80–0.90 with the `fast` preset instead
+of lowering it to chase a few milliseconds. Use `small` when size matters more than time.
+These are single-sample measurements for preset tuning, not a universal benchmark — rerun
+`bench/compare` for corpus-wide matched-SSIM numbers.
+
 ### Bundler-safe HEIC loaders
 
 Optional HEIC peers are never imported by the main adapter entry. Use the dedicated loader
@@ -526,8 +574,12 @@ callers registering it directly must check native support themselves.
 ### Performance notes
 
 Reuse one `createCompressionCodecs()` result and call `dispose()` (or use `using`) at teardown;
-do not create a new codec set per compression. WASM runs on CPU: prefer `speed: 8`, quality
-around `0.70–0.75` for AVIF, and cap dimensions for interactive UIs. Native browser encoders
+do not create a new codec set per compression. WASM runs on CPU: for interactive UIs use
+`preset: 'fast'` (AVIF speed 10) with quality around `0.80–0.90` (lowering quality saves only
+~5% on AVIF), and cap dimensions; for archival output use `preset: 'small'` and expect slower
+encodes (PNG zopfli especially). Pass `precompile: true` to compile enabled WASM modules in
+parallel during creation — this removes the first-encode compile pause on the main thread
+(failures fall back to the normal lazy compile path). Native browser encoders
 remain faster for WebP/JPEG/PNG when the browser supports them; enable only the formats you need.
 
 ## API reference
@@ -785,7 +837,7 @@ Starting with **`v1.0.0`** this project follows [Semantic Versioning 2.0.0](http
 - **MINOR (`1.x.0`)** — backwards-compatible additions only: new subpaths/APIs, new optional options (existing defaults and outputs unchanged), performance improvements that keep every locked output hash identical, documentation and benchmark updates.
 - **PATCH (`1.0.x`)** — backwards-compatible bug/security fixes that keep the public API and deterministic outputs unchanged (a bug fix that must change a locked output is treated as MAJOR and documented in `CHANGELOG.md`).
 
-**Public API surface (frozen at 1.0.0):** the package export map subpaths (`.`, `/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`, `/pipeline`, `/webgpu`, `/wasm/*`, `/dist/wasm/*`, `/package.json`; additive in 1.1.0: `/image-compression`, `/heic-heic2any`, `/heic-libheif`), every runtime export of those modules (locked in [`tests/fixtures/api-runtime-v1.0.json`](./tests/fixtures/api-runtime-v1.0.json)), every exported TypeScript type/interface (`CommonOptions`/`GuardOptions`, codec options, `WorkerCodecDescriptor`, `CodecErrorCode`, `WasmSource`, pipeline and WebGPU types), the guard contract (`maxPixels` 50 000 000, `maxDimension` 65 535, `maxMemoryBytes` 256 MiB defaults; `INVALID_OPTION`, `TOO_MANY_PIXELS`, `INVALID_DIMENSIONS`, `MEMORY_BUDGET_EXCEEDED`), and deterministic outputs for the same input/options/version. `dist/utils.js`/`dist/types.js` are internal and not exported; `@jsquash` compatibility is through `WorkerCodecDescriptor` (tested with `@gkzlabs/image-compression` v2.1.0 contract).
+**Public API surface (frozen at 1.0.0):** the package export map subpaths (`.`, `/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`, `/pipeline`, `/webgpu`, `/wasm/*`, `/dist/wasm/*`, `/package.json`; additive in 1.1.0: `/image-compression`, `/heic-heic2any`, `/heic-libheif`; additive in 1.2.0: `COMPRESSION_PRESET_DEFAULTS` on `/image-compression`), every runtime export of those modules (locked in [`tests/fixtures/api-runtime-v1.0.json`](./tests/fixtures/api-runtime-v1.0.json)), every exported TypeScript type/interface (`CommonOptions`/`GuardOptions`, codec options, `WorkerCodecDescriptor`, `CodecErrorCode`, `WasmSource`, pipeline and WebGPU types), the guard contract (`maxPixels` 50 000 000, `maxDimension` 65 535, `maxMemoryBytes` 256 MiB defaults; `INVALID_OPTION`, `TOO_MANY_PIXELS`, `INVALID_DIMENSIONS`, `MEMORY_BUDGET_EXCEEDED`), and deterministic outputs for the same input/options/version. `dist/utils.js`/`dist/types.js` are internal and not exported; `@jsquash` compatibility is through `WorkerCodecDescriptor` (tested with `@gkzlabs/image-compression` v2.1.0 contract).
 
 **Package format:** ESM-only (`"type": "module"`, `exports` map with per-subpath `types` + `default`, `sideEffects: false`, Node ≥ 18 / browsers / bundlers; no CJS build — use dynamic `import()` from CommonJS). `publint` + `attw --profile esm-only` pass in CI.
 

@@ -40,6 +40,111 @@ describe('image-compression adapter', () => {
     expect(() => bundle.dispose()).not.toThrow();
   });
 
+  it('applies fast preset to AVIF/PNG/JPEG descriptors', async () => {
+    const bundle = await createCompressionCodecs({
+      preset: 'fast',
+      avif: true,
+      png: true,
+      jpeg: true,
+    });
+    const desc = (id: string) => {
+      const codec = bundle.codecs.find((c) => c.id === id) as {
+        workerDescriptor?: { defaultOptions?: Record<string, unknown> };
+      };
+      return codec.workerDescriptor?.defaultOptions ?? {};
+    };
+    expect(desc('image-codecs-avif')['speed']).toBe(10);
+    expect(desc('image-codecs-png')['level']).toBe(0);
+    expect(desc('image-codecs-jpeg')).toMatchObject({
+      progressive: false,
+      chromaSubsampling: '4:2:0',
+    });
+  });
+
+  it('applies small preset to AVIF/PNG/JPEG descriptors', async () => {
+    const bundle = await createCompressionCodecs({
+      preset: 'small',
+      avif: true,
+      png: true,
+      jpeg: true,
+    });
+    const desc = (id: string) => {
+      const codec = bundle.codecs.find((c) => c.id === id) as {
+        workerDescriptor?: { defaultOptions?: Record<string, unknown> };
+      };
+      return codec.workerDescriptor?.defaultOptions ?? {};
+    };
+    expect(desc('image-codecs-avif')['speed']).toBe(1);
+    expect(desc('image-codecs-png')['level']).toBe(6);
+    expect(desc('image-codecs-jpeg')).toMatchObject({
+      progressive: false,
+      chromaSubsampling: '4:2:0',
+    });
+  });
+
+  it('balanced preset keeps codec defaults and explicit options override a preset', async () => {
+    const balanced = await createCompressionCodecs({
+      preset: 'balanced',
+      avif: true,
+      png: true,
+      jpeg: true,
+    });
+    const opts = (bundle: typeof balanced, id: string) => {
+      const codec = bundle.codecs.find((c) => c.id === id) as {
+        workerDescriptor?: { defaultOptions?: Record<string, unknown> };
+      };
+      return codec.workerDescriptor?.defaultOptions ?? {};
+    };
+    expect(opts(balanced, 'image-codecs-avif')['speed']).toBe(6);
+    expect(opts(balanced, 'image-codecs-png')['level']).toBe(1);
+    expect(opts(balanced, 'image-codecs-jpeg')).toMatchObject({
+      progressive: true,
+      chromaSubsampling: '4:4:4',
+    });
+
+    const overridden = await createCompressionCodecs({
+      preset: 'fast',
+      avif: { speed: 3 },
+      png: { level: 2 },
+      jpeg: { progressive: true, chromaSubsampling: '4:2:0' },
+    });
+    expect(opts(overridden, 'image-codecs-avif')['speed']).toBe(3);
+    expect(opts(overridden, 'image-codecs-png')['level']).toBe(2);
+    expect(opts(overridden, 'image-codecs-jpeg')).toMatchObject({
+      progressive: true,
+      chromaSubsampling: '4:2:0',
+    });
+  });
+
+  it('rejects an unknown preset', async () => {
+    await expect(
+      createCompressionCodecs({ preset: 'turbo' as never, avif: true }),
+    ).rejects.toThrow('Unknown compression preset');
+  });
+
+  it('precompile: true compiles enabled wasm and attaches the shared module', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), {
+        headers: { 'content-type': 'application/wasm' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const bundle = await createCompressionCodecs({
+      preset: 'fast',
+      avif: true,
+      png: true,
+      jpeg: true,
+      precompile: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const codec of bundle.codecs) {
+      const descriptor = (codec as { workerDescriptor?: { wasmModule?: unknown; wasmUrl?: string } })
+        .workerDescriptor;
+      expect(descriptor?.wasmUrl).toBeTruthy();
+      expect(descriptor?.wasmModule).toBeInstanceOf(WebAssembly.Module);
+    }
+  });
+
   it('returns an empty bundle when no codec is enabled', async () => {
     const bundle = await createCompressionCodecs();
     expect(bundle.codecs).toEqual([]);
@@ -142,7 +247,7 @@ describe('image-compression adapter', () => {
     expect(typeof loadHeic2Any).toBe('function');
     expect(typeof loadLibheif).toBe('function');
     const adapter = await import('../src/image-compression.js');
-    expect(Object.keys(adapter).sort()).toEqual(['createCompressionCodecs', 'createHeicDecoder']);
+    expect(Object.keys(adapter).sort()).toEqual(['COMPRESSION_PRESET_DEFAULTS', 'createCompressionCodecs', 'createHeicDecoder']);
     expect(Object.keys(await import('../src/heic-heic2any.js'))).toEqual(['loadHeic2Any']);
     expect(Object.keys(await import('../src/heic-libheif.js'))).toEqual(['loadLibheif']);
   });

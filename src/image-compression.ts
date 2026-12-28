@@ -102,7 +102,52 @@ export interface HeicDecoderOptions {
   force?: boolean;
 }
 
+/**
+ * Encoder tuning preset, applied to every enabled encoder unless overridden
+ * per format. Quality remains controlled by the caller at encode time.
+ *
+ * - `fast` — fastest encode, ignores output size (AVIF speed 10, PNG level 0,
+ *   baseline 4:2:0 JPEG). Expect larger files than `small`.
+ * - `balanced` — codec defaults (AVIF speed 6, PNG level 1, progressive JPEG).
+ * - `small` — smallest output, ignores encode time (AVIF speed 1, PNG zopfli
+ *   level 6, baseline 4:2:0 JPEG). Expect seconds, especially PNG.
+ */
+export type CompressionPreset = 'fast' | 'balanced' | 'small';
+
+export const COMPRESSION_PRESET_DEFAULTS = {
+  fast: {
+    avif: { speed: 10 },
+    jpeg: { progressive: false, chromaSubsampling: '4:2:0' },
+    png: { level: 0 },
+  },
+  balanced: {
+    avif: {},
+    jpeg: {},
+    png: {},
+  },
+  small: {
+    avif: { speed: 1 },
+    jpeg: { progressive: false, chromaSubsampling: '4:2:0' },
+    png: { level: 6 },
+  },
+} as const satisfies Record<
+  CompressionPreset,
+  {
+    avif: Partial<AvifCallOptions>;
+    jpeg: Partial<JpegCallOptions>;
+    png: Partial<PngCallOptions>;
+  }
+>;
+
 export interface CompressionCodecsOptions {
+  /** Speed/size tuning applied to enabled encoders. Default `'balanced'`. */
+  preset?: CompressionPreset;
+  /**
+   * Compile enabled encoder WASM modules during creation (in parallel) so the
+   * first encode avoids compile latency on the main thread. Default false;
+   * failures fall back to the normal lazy compile path.
+   */
+  precompile?: boolean;
   avif?: boolean | AvifCallOptions;
   png?: boolean | PngCallOptions;
   jpeg?: boolean | JpegCallOptions;
@@ -143,6 +188,52 @@ function resolveCodecUrl(value: string | URL): string {
     }
   }
   return href;
+}
+
+const compiledWasmByUrl = new Map<string, Promise<WebAssembly.Module>>();
+
+async function compileCodecWasm(url: string): Promise<WebAssembly.Module> {
+  let pending = compiledWasmByUrl.get(url);
+  if (!pending) {
+    pending = (async () => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Failed to fetch codec wasm: ${url} (${response.status})`);
+      if (
+        typeof WebAssembly.compileStreaming === 'function' &&
+        /wasm/i.test(response.headers.get('content-type') || '')
+      ) {
+        try {
+          return await WebAssembly.compileStreaming(response);
+        } catch {
+          // Body may be consumed — refetch and compile from bytes below.
+        }
+      }
+      const fresh = response.bodyUsed ? await fetch(url) : response;
+      if (!fresh.ok) throw new Error(`Failed to fetch codec wasm: ${url} (${fresh.status})`);
+      return WebAssembly.compile(await fresh.arrayBuffer());
+    })();
+    compiledWasmByUrl.set(url, pending);
+    pending.catch(() => {
+      if (compiledWasmByUrl.get(url) === pending) compiledWasmByUrl.delete(url);
+    });
+  }
+  return pending;
+}
+
+async function precompileEncoders(codecs: ImageCodecLike[]): Promise<void> {
+  await Promise.all(
+    codecs.map(async (codec) => {
+      if (!('mimeType' in codec)) return;
+      const descriptor = codec.workerDescriptor;
+      if (!descriptor?.wasmUrl || descriptor.wasmModule) return;
+      try {
+        const wasmModule = await compileCodecWasm(descriptor.wasmUrl);
+        codec.workerDescriptor = { ...descriptor, wasmModule };
+      } catch {
+        // Best-effort only: the core will compile lazily when the codec runs.
+      }
+    }),
+  );
 }
 
 /** Convert an image-codecs descriptor into the data-only core contract. */
@@ -198,9 +289,14 @@ function encodeOptions(
   return options;
 }
 
-function baseOptions<T extends object>(value: boolean | T | undefined): T | null {
+function presetOptions<T extends object>(
+  preset: CompressionPreset,
+  format: 'avif' | 'jpeg' | 'png',
+  value: boolean | T | undefined,
+): T | null {
   if (value === false || value === undefined) return null;
-  return typeof value === 'object' ? ({ ...value } as T) : ({} as T);
+  const override = typeof value === 'object' ? value : {};
+  return { ...COMPRESSION_PRESET_DEFAULTS[preset][format], ...override } as T;
 }
 
 async function supportsNativeHeic(): Promise<boolean> {
@@ -345,10 +441,27 @@ export async function createCompressionCodecs(
   options: CompressionCodecsOptions = {},
 ): Promise<CompressionCodecsBundle> {
   const codecs: ImageCodecLike[] = [];
+  const preset = options.preset ?? 'balanced';
+  if (!(preset in COMPRESSION_PRESET_DEFAULTS)) {
+    throw new Error(`Unknown compression preset: ${String(preset)}`);
+  }
 
-  const avif = baseOptions<AvifCallOptions>(options.avif);
-  if (avif) {
-    const { avifCodec, encodeAvif } = await import('./avif.js');
+  const avif = presetOptions<AvifCallOptions>(preset, 'avif', options.avif);
+  const jpeg = presetOptions<JpegCallOptions>(preset, 'jpeg', options.jpeg);
+  const png = presetOptions<PngCallOptions>(preset, 'png', options.png);
+
+  // Load enabled encoder modules (and probe native HEIC) in parallel so enabling
+  // multiple codecs does not serialize dynamic-import round trips.
+  const heicNativePending =
+    options.heic && options.heic.force !== true ? supportsNativeHeic() : Promise.resolve(false);
+  const [avifMod, jpegMod, pngMod] = await Promise.all([
+    avif ? import('./avif.js') : null,
+    jpeg ? import('./jpeg.js') : null,
+    png ? import('./png.js') : null,
+  ]);
+
+  if (avif && avifMod) {
+    const { avifCodec, encodeAvif } = avifMod;
     const descriptor = toCoreDescriptor(
       avifCodec(avif) as unknown as RawDescriptor,
       'image-codecs:avif',
@@ -365,9 +478,8 @@ export async function createCompressionCodecs(
     });
   }
 
-  const jpeg = baseOptions<JpegCallOptions>(options.jpeg);
-  if (jpeg) {
-    const { jpegCodec, encodeJpeg } = await import('./jpeg.js');
+  if (jpeg && jpegMod) {
+    const { jpegCodec, encodeJpeg } = jpegMod;
     const raw = jpegCodec(jpeg) as unknown as RawDescriptor;
     const rawOptions = (raw.options ?? {}) as Record<string, unknown>;
     const descriptor = toCoreDescriptor(
@@ -386,9 +498,8 @@ export async function createCompressionCodecs(
     });
   }
 
-  const png = baseOptions<PngCallOptions>(options.png);
-  if (png) {
-    const { pngCodec, encodePng } = await import('./png.js');
+  if (png && pngMod) {
+    const { pngCodec, encodePng } = pngMod;
     const descriptor = toCoreDescriptor(
       pngCodec(png) as unknown as RawDescriptor,
       'image-codecs:png',
@@ -405,8 +516,12 @@ export async function createCompressionCodecs(
     });
   }
 
+  if (options.precompile) {
+    await precompileEncoders(codecs);
+  }
+
   if (options.heic) {
-    const native = await supportsNativeHeic();
+    const native = await heicNativePending;
     if (options.heic.force === true || !native) {
       codecs.push(createHeicDecoder(options.heic));
     }
