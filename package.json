@@ -133,7 +133,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.6",
-    "@gkzlabs/image-compression": "^2.1.0",
+    "@gkzlabs/image-compression": "^3.0.0",
     "@types/node": "^22.20.8",
     "heic2any": "^0.0.4",
     "libheif-js": "^1.23.7",
