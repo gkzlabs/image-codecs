@@ -107,7 +107,7 @@ export interface HeicDecoderOptions {
  * per format. Quality remains controlled by the caller at encode time.
  *
  * - `fast` — fastest encode, ignores output size (AVIF speed 10, PNG level 0,
- *   baseline JPEG). Expect larger files.
+ *   baseline 4:2:0 JPEG). Expect larger files than `small`.
  * - `balanced` — codec defaults (AVIF speed 6, PNG level 1, progressive JPEG).
  * - `small` — smallest output, ignores encode time (AVIF speed 1, PNG zopfli
  *   level 6, progressive 4:2:0 JPEG). Expect seconds, especially PNG.
@@ -117,7 +117,7 @@ export type CompressionPreset = 'fast' | 'balanced' | 'small';
 export const COMPRESSION_PRESET_DEFAULTS = {
   fast: {
     avif: { speed: 10 },
-    jpeg: { progressive: false, chromaSubsampling: '4:4:4' },
+    jpeg: { progressive: false, chromaSubsampling: '4:2:0' },
     png: { level: 0 },
   },
   balanced: {

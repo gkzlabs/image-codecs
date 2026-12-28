@@ -57,7 +57,7 @@ describe('image-compression adapter', () => {
     expect(desc('image-codecs-png')['level']).toBe(0);
     expect(desc('image-codecs-jpeg')).toMatchObject({
       progressive: false,
-      chromaSubsampling: '4:4:4',
+      chromaSubsampling: '4:2:0',
     });
   });
 

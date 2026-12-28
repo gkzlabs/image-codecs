@@ -491,7 +491,7 @@ under your control at compression time; presets only trade encoder effort agains
 
 | Preset | AVIF | PNG | JPEG | Best for |
 | --- | --- | --- | --- | --- |
-| `'fast'` | `speed: 10` (fastest, largest) | `level: 0` (`sirocco`, fastest) | `progressive: false`, `4:4:4` (baseline, fastest) | Interactive previews, throughput; ignores file size |
+| `'fast'` | `speed: 10` (fastest, largest) | `level: 0` (`sirocco`, fastest) | `progressive: false`, `4:2:0` (baseline, fastest) | Interactive previews, throughput; ignores file size |
 | `'balanced'` (default) | `speed: 6` | `level: 1` (streaming `flate2` + `zlib-rs`) | `progressive: true`, `4:4:4` | General use |
 | `'small'` | `speed: 1` (slowest, smallest) | `level: 6` (`zopfli`, seconds — smallest) | `progressive: true`, `4:2:0` (smallest) | Archiving, upload limits; ignores encode time |
 
@@ -554,7 +554,7 @@ callers registering it directly must check native support themselves.
 
 Reuse one `createCompressionCodecs()` result and call `dispose()` (or use `using`) at teardown;
 do not create a new codec set per compression. WASM runs on CPU: for interactive UIs use
-`preset: 'fast'` (or `avif: { speed: 8 }`) with quality around `0.70–0.75`, and cap dimensions;
+`preset: 'fast'` (AVIF speed 10) with quality around `0.65–0.75`, and cap dimensions;
 for archival output use `preset: 'small'` and expect slower encodes (PNG zopfli especially). Native browser encoders
 remain faster for WebP/JPEG/PNG when the browser supports them; enable only the formats you need.
 
