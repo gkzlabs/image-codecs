@@ -438,6 +438,98 @@ export default {
 
 Deno and Bun work the same as Node (the default loader uses `fs.readFile` for `file:` URLs).
 
+## Use with `@gkzlabs/image-compression`
+
+The optional `./image-compression` subpath adapts these codecs to the pluggable codec contract
+of `@gkzlabs/image-compression` (v2.1+; recommended with v3). The core remains independent:
+`@gkzlabs/image-compression` does not install this package, and this package does not depend on
+the core at runtime.
+
+```bash
+npm install @gkzlabs/image-compression @gkzlabs/image-codecs
+# optional HEIC engines — install only the one you use
+npm install heic2any
+# or: npm install libheif-js
+```
+
+```ts
+import { ImageCompression } from '@gkzlabs/image-compression';
+import { createCompressionCodecs } from '@gkzlabs/image-codecs/image-compression';
+import { loadHeic2Any } from '@gkzlabs/image-codecs/heic-heic2any';
+
+// Create once per session; reuse `codecs` and `accelerator` across compressions.
+const codecSet = await createCompressionCodecs({
+  avif: { speed: 8 },
+  png: true,
+  jpeg: true,
+  heic: { engine: 'heic2any', loader: loadHeic2Any },
+  webgpu: true,
+});
+
+const service = new ImageCompression({
+  codecs: codecSet.codecs,
+  accelerator: codecSet.accelerator,
+});
+
+try {
+  const result = await service.compress(file, {
+    format: 'image/avif',
+    quality: 0.72,
+    maxWidthOrHeight: 1920,
+    maxSizeMB: 0.5,
+  });
+} finally {
+  service.dispose();
+  codecSet.dispose();
+}
+```
+
+### Bundler-safe HEIC loaders
+
+Optional HEIC peers are never imported by the main adapter entry. Use the dedicated loader
+subpaths (literal dynamic imports) or pass a literal loader from your application source:
+
+| Subpath | Loader | Optional peer | Required specifier |
+|---|---|---|---|
+| `@gkzlabs/image-codecs/heic-heic2any` | `loadHeic2Any` | `heic2any` | `heic2any` |
+| `@gkzlabs/image-codecs/heic-libheif` | `loadLibheif` | `libheif-js` | `libheif-js/wasm-bundle` |
+
+```ts
+// Equivalent to the dedicated loader, resolved by your app bundler:
+createCompressionCodecs({
+  heic: { engine: 'heic2any', loader: () => import('heic2any') },
+});
+```
+
+Do not use a variable specifier (`import(specifier)`) in browser code — bundlers cannot resolve
+it and the peer will fail at runtime. Never include the loader subpath when you do not use that
+engine: optional peers are not installed automatically.
+
+### Native-first HEIC behavior
+
+`createCompressionCodecs({ heic })` probes `ImageDecoder.isTypeSupported('image/heic')` first.
+When native HEIC decoding is available, the HEIC decoder is **not registered**, so Safari and
+native-capable browsers do not download or compile WASM. Browsers without `ImageDecoder` —
+including older Safari versions — automatically use the configured adapter. Pass
+`heic: { engine, loader, force: true }` to force the adapter on a native-capable browser
+(debugging/tests).
+
+Manual `createHeicDecoder({ engine, loader })` returns a decoder codec without the native probe;
+callers registering it directly must check native support themselves.
+
+### CSP requirements
+
+- `heic2any` (0.0.4): `script-src 'wasm-unsafe-eval' 'unsafe-eval'` (its Emscripten glue calls `new Function`)
+- `libheif-js`: `script-src 'wasm-unsafe-eval'`
+- AVIF/PNG/JPEG WASM and WebGPU: `script-src 'wasm-unsafe-eval'`; `worker-src 'self'`
+
+### Performance notes
+
+Reuse one `createCompressionCodecs()` result and call `dispose()` (or use `using`) at teardown;
+do not create a new codec set per compression. WASM runs on CPU: prefer `speed: 8`, quality
+around `0.70–0.75` for AVIF, and cap dimensions for interactive UIs. Native browser encoders
+remain faster for WebP/JPEG/PNG when the browser supports them; enable only the formats you need.
+
 ## API reference
 
 Every subpath exports:
@@ -693,7 +785,7 @@ Starting with **`v1.0.0`** this project follows [Semantic Versioning 2.0.0](http
 - **MINOR (`1.x.0`)** — backwards-compatible additions only: new subpaths/APIs, new optional options (existing defaults and outputs unchanged), performance improvements that keep every locked output hash identical, documentation and benchmark updates.
 - **PATCH (`1.0.x`)** — backwards-compatible bug/security fixes that keep the public API and deterministic outputs unchanged (a bug fix that must change a locked output is treated as MAJOR and documented in `CHANGELOG.md`).
 
-**Public API surface (frozen at 1.0.0):** the package export map subpaths (`.`, `/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`, `/pipeline`, `/webgpu`, `/wasm/*`, `/dist/wasm/*`, `/package.json`), every runtime export of those modules (locked in [`tests/fixtures/api-runtime-v1.0.json`](./tests/fixtures/api-runtime-v1.0.json)), every exported TypeScript type/interface (`CommonOptions`/`GuardOptions`, codec options, `WorkerCodecDescriptor`, `CodecErrorCode`, `WasmSource`, pipeline and WebGPU types), the guard contract (`maxPixels` 50 000 000, `maxDimension` 65 535, `maxMemoryBytes` 256 MiB defaults; `INVALID_OPTION`, `TOO_MANY_PIXELS`, `INVALID_DIMENSIONS`, `MEMORY_BUDGET_EXCEEDED`), and deterministic outputs for the same input/options/version. `dist/utils.js`/`dist/types.js` are internal and not exported; `@jsquash` compatibility is through `WorkerCodecDescriptor` (tested with `@gkzlabs/image-compression` v2.1.0 contract).
+**Public API surface (frozen at 1.0.0):** the package export map subpaths (`.`, `/avif`, `/png`, `/jpeg`, `/resize`, `/quantize`, `/ops`, `/svg`, `/pipeline`, `/webgpu`, `/wasm/*`, `/dist/wasm/*`, `/package.json`; additive in 1.1.0: `/image-compression`, `/heic-heic2any`, `/heic-libheif`), every runtime export of those modules (locked in [`tests/fixtures/api-runtime-v1.0.json`](./tests/fixtures/api-runtime-v1.0.json)), every exported TypeScript type/interface (`CommonOptions`/`GuardOptions`, codec options, `WorkerCodecDescriptor`, `CodecErrorCode`, `WasmSource`, pipeline and WebGPU types), the guard contract (`maxPixels` 50 000 000, `maxDimension` 65 535, `maxMemoryBytes` 256 MiB defaults; `INVALID_OPTION`, `TOO_MANY_PIXELS`, `INVALID_DIMENSIONS`, `MEMORY_BUDGET_EXCEEDED`), and deterministic outputs for the same input/options/version. `dist/utils.js`/`dist/types.js` are internal and not exported; `@jsquash` compatibility is through `WorkerCodecDescriptor` (tested with `@gkzlabs/image-compression` v2.1.0 contract).
 
 **Package format:** ESM-only (`"type": "module"`, `exports` map with per-subpath `types` + `default`, `sideEffects: false`, Node ≥ 18 / browsers / bundlers; no CJS build — use dynamic `import()` from CommonJS). `publint` + `attw --profile esm-only` pass in CI.
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-28
+
+### Added
+
+- **`@gkzlabs/image-codecs/image-compression`** — adapter for `@gkzlabs/image-compression`:
+  - `createCompressionCodecs(options)` builds neutral encoder codecs (AVIF/PNG/JPEG) with data-only worker descriptors, optional WebGPU accelerator, and `dispose()` / `Symbol.dispose`.
+  - `createHeicDecoder({ engine, loader })` returns an `ImageDecoderCodec` for `heic2any` or `libheif-js`.
+  - HEIC is native-first: `createCompressionCodecs({ heic })` probes `ImageDecoder.isTypeSupported('image/heic')` and skips the adapter when native support exists; `force: true` overrides.
+- **Bundler-safe loader subpaths** — `./heic-heic2any` (`loadHeic2Any`, literal `import('heic2any')`) and `./heic-libheif` (`loadLibheif`, literal `import('libheif-js/wasm-bundle')`); optional peers `heic2any` / `libheif-js` are declared optional and never imported by the main adapter entry.
+- Zero runtime dependencies; `@gkzlabs/image-compression` is a devDependency only for compile-time type-drift assertions (never a `dependencies` or `peerDependencies` entry).
+
 ## [1.0.0] - 2026-12-27
 
 First stable release — public API, error codes and deterministic outputs are frozen under
