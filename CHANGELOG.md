@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
+### Added
+
+- **Encoder presets** on `@gkzlabs/image-codecs/image-compression`: `createCompressionCodecs({ preset })`
+  with `'fast'` (AVIF speed 10, PNG level 0, baseline JPEG 4:4:4 — fastest, ignores size),
+  `'balanced'` (defaults) and `'small'` (AVIF speed 1, PNG zopfli level 6, progressive 4:2:0 JPEG —
+  smallest, ignores time). Per-format options override the preset; `COMPRESSION_PRESET_DEFAULTS`
+  exports the exact values. Encode-time `quality` remains caller-controlled.
+
+
 ## [1.1.0] - 2026-12-28
 
 ### Added

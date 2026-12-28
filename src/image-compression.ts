@@ -102,7 +102,46 @@ export interface HeicDecoderOptions {
   force?: boolean;
 }
 
+/**
+ * Encoder tuning preset, applied to every enabled encoder unless overridden
+ * per format. Quality remains controlled by the caller at encode time.
+ *
+ * - `fast` — fastest encode, ignores output size (AVIF speed 10, PNG level 0,
+ *   baseline JPEG). Expect larger files.
+ * - `balanced` — codec defaults (AVIF speed 6, PNG level 1, progressive JPEG).
+ * - `small` — smallest output, ignores encode time (AVIF speed 1, PNG zopfli
+ *   level 6, progressive 4:2:0 JPEG). Expect seconds, especially PNG.
+ */
+export type CompressionPreset = 'fast' | 'balanced' | 'small';
+
+export const COMPRESSION_PRESET_DEFAULTS = {
+  fast: {
+    avif: { speed: 10 },
+    jpeg: { progressive: false, chromaSubsampling: '4:4:4' },
+    png: { level: 0 },
+  },
+  balanced: {
+    avif: {},
+    jpeg: {},
+    png: {},
+  },
+  small: {
+    avif: { speed: 1 },
+    jpeg: { progressive: true, chromaSubsampling: '4:2:0' },
+    png: { level: 6 },
+  },
+} as const satisfies Record<
+  CompressionPreset,
+  {
+    avif: Partial<AvifCallOptions>;
+    jpeg: Partial<JpegCallOptions>;
+    png: Partial<PngCallOptions>;
+  }
+>;
+
 export interface CompressionCodecsOptions {
+  /** Speed/size tuning applied to enabled encoders. Default `'balanced'`. */
+  preset?: CompressionPreset;
   avif?: boolean | AvifCallOptions;
   png?: boolean | PngCallOptions;
   jpeg?: boolean | JpegCallOptions;
@@ -198,9 +237,14 @@ function encodeOptions(
   return options;
 }
 
-function baseOptions<T extends object>(value: boolean | T | undefined): T | null {
+function presetOptions<T extends object>(
+  preset: CompressionPreset,
+  format: 'avif' | 'jpeg' | 'png',
+  value: boolean | T | undefined,
+): T | null {
   if (value === false || value === undefined) return null;
-  return typeof value === 'object' ? ({ ...value } as T) : ({} as T);
+  const override = typeof value === 'object' ? value : {};
+  return { ...COMPRESSION_PRESET_DEFAULTS[preset][format], ...override } as T;
 }
 
 async function supportsNativeHeic(): Promise<boolean> {
@@ -345,8 +389,12 @@ export async function createCompressionCodecs(
   options: CompressionCodecsOptions = {},
 ): Promise<CompressionCodecsBundle> {
   const codecs: ImageCodecLike[] = [];
+  const preset = options.preset ?? 'balanced';
+  if (!(preset in COMPRESSION_PRESET_DEFAULTS)) {
+    throw new Error(`Unknown compression preset: ${String(preset)}`);
+  }
 
-  const avif = baseOptions<AvifCallOptions>(options.avif);
+  const avif = presetOptions<AvifCallOptions>(preset, 'avif', options.avif);
   if (avif) {
     const { avifCodec, encodeAvif } = await import('./avif.js');
     const descriptor = toCoreDescriptor(
@@ -365,7 +413,7 @@ export async function createCompressionCodecs(
     });
   }
 
-  const jpeg = baseOptions<JpegCallOptions>(options.jpeg);
+  const jpeg = presetOptions<JpegCallOptions>(preset, 'jpeg', options.jpeg);
   if (jpeg) {
     const { jpegCodec, encodeJpeg } = await import('./jpeg.js');
     const raw = jpegCodec(jpeg) as unknown as RawDescriptor;
@@ -386,7 +434,7 @@ export async function createCompressionCodecs(
     });
   }
 
-  const png = baseOptions<PngCallOptions>(options.png);
+  const png = presetOptions<PngCallOptions>(preset, 'png', options.png);
   if (png) {
     const { pngCodec, encodePng } = await import('./png.js');
     const descriptor = toCoreDescriptor(
